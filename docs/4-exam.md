@@ -15,12 +15,14 @@ flowchart LR
         subgraph AG["agents/"]
             CC["claude_code.py<br/>ClaudeCodeAgent: Claude<br/>through claude -p"]
             TK["tinker_agent.py<br/>TinkerAgent: a model<br/>on Tinker"]
+            MX["mlx_agent.py<br/>MLXAgent: Gemma 4<br/>on Mac"]
         end
     end
     CLI --> EXAM
     EXAM -->|"reset(), act()"| IF
     CC -.->|implements| IF
     TK -.->|implements| IF
+    MX -.->|implements| IF
     EXAM <-->|"client, simulation mode"| SRV["environment server"]
     EXAM --> RES[("results/name.json")]
 ```
@@ -32,6 +34,8 @@ flowchart LR
 | `evals/run_exam.py` | The command. It loads an agent and starts the exam |
 | `evals/agents/claude_code.py` | Claude, through the Claude Code harness (`claude -p`) and your login |
 | `evals/agents/tinker_agent.py` | A model on Thinking Machines' Tinker service, for example Inkling-2-Mini. The model gets the tools as real tool definitions |
+| `evals/agents/mlx_agent.py` | A local model on Mac, through MLX. The default is Gemma 4 (`mlx-community/gemma-4-e2b-it-4bit`) |
+| `evals/agents/text_tool_calls.py` | For agents that take only text (Claude Code and MLX): puts the tool definitions into the system prompt and reads a JSON tool call |
 
 ## The Agent interface
 
@@ -159,6 +163,42 @@ For example, to use more thinking effort:
 Tinker bills the tokens. The command shows the number of tokens at the end of
 the exam. A short test on 6 tickets used approximately 25,000 input tokens and
 1,400 output tokens.
+
+To test a different model on Tinker, use `--arg model=...`. For example,
+`--arg model=Qwen/Qwen3-8B`. The `renderer` setting selects the prompt
+format of the Tinker Cookbook, for example `qwen3_disable_thinking`. The
+`effort` setting applies only to renderers that have it, such as Inkling.
+
+## Test a local model with MLX
+
+`MLXAgent` runs a model on the Apple GPU of Mac, with mlx-lm. The default
+model is Gemma 4 (`mlx-community/gemma-4-e2b-it-4bit`, 3.6 GB). It needs no
+API key, and no internet connection after the first download.
+
+mlx-lm takes only text. For this reason, the agent writes the tool
+definitions into the system prompt, as the ClaudeCode agent does. The model
+answers with one tool call as JSON. Gemma writes its reasoning before the
+answer. The agent keeps the full text in `self.trace` and reads only the
+answer after the reasoning.
+
+1. Do a short test on 6 tickets. It takes approximately 2 minutes:
+
+   ```bash
+   .venv/bin/python -m evals.run_exam mlx
+   ```
+
+2. Do the full exam. It takes approximately 30 minutes:
+
+   ```bash
+   .venv/bin/python -m evals.run_exam mlx --tickets 100
+   ```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `model` | `mlx-community/gemma-4-e2b-it-4bit` | A model from the mlx-community organisation on Hugging Face |
+| `adapter_path` | None | A folder with LoRA weights. Use it to test a model after training with MLX |
+| `temperature` | 0 | 0 gives the most likely answer |
+| `max_tokens` | 1024 | The maximum length of one answer, with the reasoning |
 
 ## The score card
 

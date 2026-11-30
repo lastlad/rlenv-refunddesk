@@ -5,6 +5,7 @@
     .venv/bin/python -m evals.run_exam claude-code --rules changed  # the same tickets, other rule numbers
     .venv/bin/python -m evals.run_exam tinker                       # Inkling-2-Mini on Tinker
     .venv/bin/python -m evals.run_exam tinker --arg effort=0.6      # with more thinking
+    .venv/bin/python -m evals.run_exam mlx                          # Gemma 4 on this Mac, with MLX
     .venv/bin/python -m evals.run_exam my_package.my_module:MyAgent --arg model=xyz
 
 The agent is a name from AGENTS, or "module:Class" for any class that
@@ -29,6 +30,7 @@ from .exam import EXAM_TICKETS, print_card, run_exam, start_local_server
 AGENTS = {
     "claude-code": "evals.agents.claude_code:ClaudeCodeAgent",
     "tinker": "evals.agents.tinker_agent:TinkerAgent",
+    "mlx": "evals.agents.mlx_agent:MLXAgent",
 }
 
 

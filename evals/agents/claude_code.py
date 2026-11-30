@@ -17,11 +17,9 @@ import subprocess
 from typing import Optional
 
 from ..agent import ToolCall, ToolResult
+from . import text_tool_calls
 
 MODEL = "claude-haiku-5-5"
-
-ANSWER_FORMAT = """Answer with exactly one tool call per turn, as JSON and nothing else:
-{"tool": "<tool name>", "arguments": {<arguments>}}"""
 
 
 class ClaudeCodeAgent:
@@ -35,17 +33,15 @@ class ClaudeCodeAgent:
         self.output_tokens = 0
 
     def reset(self, ticket: dict, rulebook: str, tools: list[dict]) -> None:
-        tool_text = "\n".join(json.dumps(t) for t in tools)
-        self.system_prompt = f"{rulebook}\n\nYour tools:\n{tool_text}\n\n{ANSWER_FORMAT}"
-        self.turns = [f"Ticket from customer {ticket['customer']}: {ticket['message']}"]
+        self.system_prompt = text_tool_calls.system_prompt(rulebook, tools)
+        self.turns = [text_tool_calls.first_message(ticket)]
 
     def act(self, last: Optional[ToolResult]) -> Optional[ToolCall]:
         if last is not None:
-            outcome = f"Error: {last.error}" if last.error else f"Result: {json.dumps(last.data)}"
-            self.turns.append(f"{outcome}\n({last.steps_left} steps left)")
+            self.turns.append(text_tool_calls.result_message(last))
         text = self._ask("\n\n".join(self.turns) + "\n\nReply with your next tool call.")
         self.turns.append(f"Your tool call: {text}")
-        return _parse(text)
+        return text_tool_calls.parse(text)
 
     def _ask(self, prompt: str) -> str:
         proc = subprocess.run(
@@ -70,16 +66,3 @@ class ClaudeCodeAgent:
         self.output_tokens += usage.get("output_tokens", 0)
         return (out.get("result") or "").strip()
 
-
-def _parse(text: str) -> Optional[ToolCall]:
-    """Read one JSON tool call. Return None for any other text."""
-    if text.startswith("```"):
-        text = text.strip("`").removeprefix("json").strip()
-    try:
-        call = json.loads(text)
-        name, arguments = call["tool"], call.get("arguments", {})
-    except (ValueError, KeyError, TypeError):
-        return None
-    if not isinstance(name, str) or not isinstance(arguments, dict):
-        return None
-    return ToolCall(name, arguments)

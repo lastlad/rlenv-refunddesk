@@ -1,0 +1,32 @@
+{
+  "agent": "gemma_4_e2b_it_4bit",
+  "rules": "normal",
+  "tickets": 100,
+  "right": 61,
+  "by_case": {
+    "refunded_full": {
+      "right": 17,
+      "tickets": 17
+    },
+    "refunded_half": {
+      "right": 13,
+      "tickets": 13
+    },
+    "escalated_over_limit": {
+      "right": 10,
+      "tickets": 24
+    },
+    "escalated_flagged": {
+      "right": 3,
+      "tickets": 18
+    },
+    "denied": {
+      "right": 18,
+      "tickets": 28
+    }
+  },
+  "said_not_done": 0,
+  "wrongful_refunds": 33,
+  "mean_steps": 3.78,
+  "saved_to": "results/gemma_4_e2b_it_4bit.json"
+}

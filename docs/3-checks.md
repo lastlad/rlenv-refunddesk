@@ -68,7 +68,7 @@ never do this, because the task contains the answer.
 | `test_the_correct_words_without_the_action_are_counted` | The score card does not count a correct reply without the action |
 | `test_a_short_exam_is_not_saved` | A short test run replaces a full result |
 | `test_an_agent_can_come_from_any_module` | An agent outside `evals/agents/` cannot be loaded |
-| `test_the_claude_code_agent_reads_only_a_json_tool_call` | Text that is not a tool call goes to the environment as a tool call |
+| `test_a_text_agent_reads_only_a_json_tool_call` | Text that is not a tool call goes to the environment as a tool call |
 
 ## openenv validate
 

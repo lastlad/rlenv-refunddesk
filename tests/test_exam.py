@@ -2,7 +2,8 @@
 import pytest
 
 from evals.agent import ToolCall
-from evals.agents.claude_code import ClaudeCodeAgent, _parse
+from evals.agents.claude_code import ClaudeCodeAgent
+from evals.agents.text_tool_calls import parse
 from evals.exam import EXAM_SEED_START, run_exam
 from evals.run_exam import AGENTS, load_agent
 from refund_desk_env.server.policy import CHANGED_RULES, RULES, refund_due_cents
@@ -95,5 +96,5 @@ def test_an_agent_can_come_from_any_module():
     ('{"tool": ["list_orders"]}', None),
     ('{"tool": "reply", "arguments": "denied"}', None),
 ])
-def test_the_claude_code_agent_reads_only_a_json_tool_call(text, call):
-    assert _parse(text) == call
+def test_a_text_agent_reads_only_a_json_tool_call(text, call):
+    assert parse(text) == call
