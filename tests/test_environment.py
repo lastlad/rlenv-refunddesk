@@ -48,6 +48,11 @@ def test_the_answer_is_sent_only_when_the_episode_ends(env):
     assert last.done and "case" in last.metadata
 
 
+def test_the_tools_can_be_listed_before_the_first_ticket(env):
+    """The web page of the server lists the tools before any reset()."""
+    assert len(env.step(ListToolsAction()).tools) == 6
+
+
 def test_listing_the_tools_is_free(env):
     env.reset(seed=3)
     tools = env.step(ListToolsAction())

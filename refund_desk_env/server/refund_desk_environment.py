@@ -167,16 +167,18 @@ class RefundDeskEnvironment(MCPEnvironment):
             rulebook=rulebook(policy), steps_left=self.MAX_STEPS, done=False, reward=0.0)
 
     def step(self, action: Action, timeout_s: Optional[float] = None, **kwargs: Any) -> Observation:
+        if isinstance(action, ListToolsAction):
+            return super().step(action, timeout_s=timeout_s, **kwargs)
         self._check_open()
-        observation = super().step(action, timeout_s=timeout_s, **kwargs)
-        return observation if isinstance(action, ListToolsAction) else self._finish_step(action, observation)
+        return self._finish_step(action, super().step(action, timeout_s=timeout_s, **kwargs))
 
     async def step_async(self, action: Action, timeout_s: Optional[float] = None,
                          **kwargs: Any) -> Observation:
         # The OpenEnv server calls this method, not step(). Both must keep the same records.
+        if isinstance(action, ListToolsAction):
+            return await super().step_async(action, timeout_s=timeout_s, **kwargs)
         self._check_open()
-        observation = await super().step_async(action, timeout_s=timeout_s, **kwargs)
-        return observation if isinstance(action, ListToolsAction) else self._finish_step(action, observation)
+        return self._finish_step(action, await super().step_async(action, timeout_s=timeout_s, **kwargs))
 
     def _step_impl(self, action: Action, timeout_s: Optional[float] = None,
                    **kwargs: Any) -> Observation:
