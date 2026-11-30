@@ -1,0 +1,8 @@
+{
+  "plan_schema_version": "1",
+  "reset": {"episode_id": "refund_desk_env-smoke", "seed": 0},
+  "actions": [
+    {"type": "call_tool", "tool_name": "list_orders", "arguments": {"customer": "C365"}},
+    {"type": "call_tool", "tool_name": "reply", "arguments": {"resolution": "denied", "message": "smoke test"}}
+  ]
+}
