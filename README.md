@@ -59,9 +59,16 @@ refund_desk_env/                    THE ENVIRONMENT PACKAGE (made with `openenv 
   models.py                           the first observation and the state
   client.py                           RefundDeskEnv: the client for an agent
   openenv.yaml                        the OpenEnv manifest
+evals/                              THE EXAM: test a model or an agent on 100 tickets
+  run_exam.py                         the command
+  exam.py                             the exam loop and the score card
+  agent.py                            the Agent interface: reset() and act()
+  agents/claude_code.py               Claude, through the Claude Code harness
+results/                            saved score cards, one file for each agent
 tests/
   test_environment.py               one test for each type of environment defect
   test_rewards.py                   one test for each type of episode score
+  test_exam.py                      one test for each type of score card
 docs/                               diagrams of all parts and how they connect
 ```
 
@@ -118,8 +125,15 @@ A training loop must use `env.step()`. The client also has `env.call_tool()`,
 but that method does not count steps or give a reward. For the reason, read
 [the episode flow](docs/2-episode-flow.md).
 
-## Next step
+## Test a model
 
-Train a model with TRL's `GRPOTrainer` on this environment. TRL connects to
-OpenEnv through `environment_factory`. Each tool becomes a method that sends a
-`CallToolAction` with `step()`.
+The exam gives the same 100 tickets to an agent and records a score card. The
+command starts the environment server for you:
+
+```bash
+.venv/bin/python -m evals.run_exam claude-code --tickets 100
+```
+
+The ClaudeCode agent uses the Claude Code command-line tool and your login.
+To test a different model or harness, write a class with `reset()` and
+`act()`. For the procedure, read [the exam](docs/4-exam.md).

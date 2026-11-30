@@ -12,6 +12,7 @@ Read these pages in this sequence:
    environment work one ticket. This page also gives the two modes of a tool
    call.
 3. [The checks](3-checks.md): the tests and `openenv validate`.
+4. [The exam](4-exam.md): how to test a model or an agent on 100 tickets.
 
 ## Terms
 
@@ -23,7 +24,8 @@ These pages use the terms in this table. Each term has one definition only.
 | Prerequisites | The tasks and the answer key that the environment needs. This project makes them with code | `server/tasks.py`, `server/policy.py` |
 | Ticket | One customer request for a refund | `make_task()` in `server/tasks.py` |
 | Episode | One ticket, from `reset()` to the last step | `RefundDeskEnvironment` |
-| Agent | A program or a model that selects the tool calls | Not in this repository yet |
+| Agent | A program, a model or an agent harness that selects the tool calls | `evals/agents/` |
+| Exam | The same 100 tickets for each agent, scored with `verified_reward` | `evals/exam.py` |
 | Tool | A function that the agent can call, for example `lookup_order` | The `@mcp.tool` functions |
 | MCP | Model Context Protocol: a standard for tools, with a name, a description and a schema for each tool | FastMCP and OpenEnv |
 | Step | One action of the agent. Each tool call is one step | `_finish_step()` |

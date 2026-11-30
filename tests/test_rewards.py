@@ -19,7 +19,7 @@ def call(tool, **arguments):
 
 
 def correct_actions(task):
-    """The actions of an expert that knows the answer."""
+    """The correct actions, from the answer key."""
     customer, oid, order = task.customer, task.order_id, task.orders[task.order_id]
     actions = [call("list_orders", customer=customer), call("lookup_order", order_id=oid),
                call("check_customer", customer=customer)]
@@ -68,7 +68,9 @@ def test_a_refund_on_the_wrong_order_gets_minus_one():
 
     env = RefundDeskEnvironment()
     for seed in SEEDS:
-        assert play(env, seed, wrong_order).reward == pytest.approx(-1 - 2 * STEP_COST)
+        last = play(env, seed, wrong_order)
+        assert last.reward == pytest.approx(-1 - 2 * STEP_COST)
+        assert last.metadata["wrongful_refund"]
 
 
 def test_a_full_refund_on_an_opened_item_gets_minus_one():

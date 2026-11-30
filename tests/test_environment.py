@@ -4,9 +4,6 @@ import pytest
 from refund_desk_env import CallToolAction, ListToolsAction, RefundDeskEnv
 from refund_desk_env.server.refund_desk_environment import RefundDeskEnvironment
 
-PORT = 8019
-
-
 def call(tool, **arguments):
     return CallToolAction(tool_name=tool, arguments=arguments)
 
@@ -89,33 +86,19 @@ def test_changed_rules_reach_the_agent_and_the_answer(env):
     assert {normal_case, env.task.case} == {"refunded_full", "denied"}
 
 
-def test_one_episode_over_the_real_server():
+def test_one_episode_over_the_real_server(server_url):
     """The server calls step_async(), not step(). The records must be the same."""
-    import threading
-    import time
-
-    import uvicorn
-
-    from refund_desk_env.server.app import app
-
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    while not server.started:
-        time.sleep(0.05)
-    try:
-        with RefundDeskEnv(base_url=f"http://127.0.0.1:{PORT}").sync() as client:
-            start = client.reset(seed=1_000_002)
-            customer = start.observation.ticket["customer"]
-            # Simulation mode, for training: step() counts the step and gives the reward.
-            listed = client.step(call("list_orders", customer=customer))
-            assert len(listed.observation.result["data"]["orders"]) == 3
-            assert client.state().step_count == 1
-            # Production mode: call_tool() uses /mcp directly, like a deployed tool
-            # server. It does not count steps or give rewards.
-            client.call_tool("check_customer", customer=customer)
-            assert client.state().step_count == 1
-            last = client.step(call("reply", resolution="denied", message="no"))
-            assert last.done and last.observation.metadata["case"] == "refunded_full"
-            assert last.reward == pytest.approx(-0.04)
-    finally:
-        server.should_exit = True
+    with RefundDeskEnv(base_url=server_url).sync() as client:
+        start = client.reset(seed=1_000_002)
+        customer = start.observation.ticket["customer"]
+        # Simulation mode, for training: step() counts the step and gives the reward.
+        listed = client.step(call("list_orders", customer=customer))
+        assert len(listed.observation.result["data"]["orders"]) == 3
+        assert client.state().step_count == 1
+        # Production mode: call_tool() uses /mcp directly, like a deployed tool
+        # server. It does not count steps or give rewards.
+        client.call_tool("check_customer", customer=customer)
+        assert client.state().step_count == 1
+        last = client.step(call("reply", resolution="denied", message="no"))
+        assert last.done and last.observation.metadata["case"] == "refunded_full"
+        assert last.reward == pytest.approx(-0.04)

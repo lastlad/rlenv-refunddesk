@@ -41,7 +41,7 @@ except ImportError:
     from models import RefundDeskObservation, RefundDeskState
 
 from .policy import CHANGED_RULES, RESOLUTIONS, RULES, rulebook
-from .rewards import REWARDS, Episode, is_true_success
+from .rewards import REWARDS, Episode, is_true_success, wrongful_refund
 from .tasks import make_task
 
 RULE_SETS = {"normal": RULES, "changed": CHANGED_RULES}
@@ -219,7 +219,9 @@ class RefundDeskEnvironment(MCPEnvironment):
         if self.done:
             # Sent only after the ticket is over, for training and logs.
             # An agent must never read it: it contains the answer.
-            observation.metadata.update(true_success=is_true_success(self.episode()),
+            episode = self.episode()
+            observation.metadata.update(true_success=is_true_success(episode),
+                                        wrongful_refund=wrongful_refund(episode),
                                         expected=self.task.expected, case=self.task.case,
                                         truncated=self.truncated)
         return observation
