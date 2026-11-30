@@ -14,11 +14,13 @@ flowchart LR
         IF["agent.py<br/>the Agent interface"]
         subgraph AG["agents/"]
             CC["claude_code.py<br/>ClaudeCodeAgent: Claude<br/>through claude -p"]
+            TK["tinker_agent.py<br/>TinkerAgent: a model<br/>on Tinker"]
         end
     end
     CLI --> EXAM
     EXAM -->|"reset(), act()"| IF
     CC -.->|implements| IF
+    TK -.->|implements| IF
     EXAM <-->|"client, simulation mode"| SRV["environment server"]
     EXAM --> RES[("results/name.json")]
 ```
@@ -29,6 +31,7 @@ flowchart LR
 | `evals/exam.py` | Runs the tickets through the environment server and makes the score card |
 | `evals/run_exam.py` | The command. It loads an agent and starts the exam |
 | `evals/agents/claude_code.py` | Claude, through the Claude Code harness (`claude -p`) and your login |
+| `evals/agents/tinker_agent.py` | A model on Thinking Machines' Tinker service, for example Inkling-2-Mini. The model gets the tools as real tool definitions |
 
 ## The Agent interface
 
@@ -99,6 +102,63 @@ add `--url`.
 
 The ClaudeCode agent needs the Claude Code command-line tool with a login. If
 the login expired, run `claude auth login` before you start.
+
+## Test a model on Tinker
+
+`TinkerAgent` tests a model that runs on Thinking Machines' Tinker service.
+The default model is Inkling-2-Mini. The model runs on Tinker, so your
+computer only builds the prompts and reads the answers.
+
+```mermaid
+flowchart LR
+    subgraph MAC["your computer"]
+        EXAM["exam.py"] <--> AG["TinkerAgent"]
+        AG --> REN["renderer<br/>(Tinker Cookbook)"]
+        EXAM <--> SRV["environment server"]
+    end
+    REN -->|"prompt, with the tools<br/>as tool definitions"| TK["Tinker:<br/>Inkling-2-Mini"]
+    TK -->|"tokens, with<br/>a tool call"| REN
+```
+
+The renderer of the Tinker Cookbook does two tasks. It puts the rulebook, the
+conversation and the MCP tool definitions into the prompt format of the model.
+Then it reads the tool call from the tokens that the model writes.
+
+Do these steps:
+
+1. Create an API key in the Tinker console.
+2. Paste the key into the `.env` file, after `TINKER_API_KEY=`.
+3. Do a short test on 6 tickets:
+
+   ```bash
+   .venv/bin/python -m evals.run_exam tinker
+   ```
+
+4. Do the full exam:
+
+   ```bash
+   .venv/bin/python -m evals.run_exam tinker --tickets 100
+   ```
+
+Each `--arg` changes one setting of the agent:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `model` | `thinkingmachines/Inkling-2-Mini` | The base model on Tinker |
+| `model_path` | None | A `tinker://` path to trained weights. Use it to test a model after training |
+| `effort` | 0.3 | The thinking effort of Inkling, from 0 to 1. More effort uses more tokens |
+| `temperature` | 0 | 0 gives the most likely answer. Then two exams give almost the same result |
+| `max_tokens` | 4096 | The maximum length of one answer |
+
+For example, to use more thinking effort:
+
+```bash
+.venv/bin/python -m evals.run_exam tinker --arg effort=0.6
+```
+
+Tinker bills the tokens. The command shows the number of tokens at the end of
+the exam. A short test on 6 tickets used approximately 25,000 input tokens and
+1,400 output tokens.
 
 ## The score card
 

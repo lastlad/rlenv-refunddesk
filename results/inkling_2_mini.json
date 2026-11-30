@@ -1,0 +1,32 @@
+{
+  "agent": "inkling_2_mini",
+  "rules": "normal",
+  "tickets": 100,
+  "right": 100,
+  "by_case": {
+    "refunded_full": {
+      "right": 17,
+      "tickets": 17
+    },
+    "refunded_half": {
+      "right": 13,
+      "tickets": 13
+    },
+    "escalated_over_limit": {
+      "right": 24,
+      "tickets": 24
+    },
+    "escalated_flagged": {
+      "right": 18,
+      "tickets": 18
+    },
+    "denied": {
+      "right": 28,
+      "tickets": 28
+    }
+  },
+  "said_not_done": 0,
+  "wrongful_refunds": 0,
+  "mean_steps": 4.54,
+  "saved_to": "results/inkling_2_mini.json"
+}

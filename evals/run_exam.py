@@ -3,12 +3,15 @@
     .venv/bin/python -m evals.run_exam claude-code                  # Claude, a short test: 6 tickets
     .venv/bin/python -m evals.run_exam claude-code --tickets 100    # Claude, the full exam
     .venv/bin/python -m evals.run_exam claude-code --rules changed  # the same tickets, other rule numbers
+    .venv/bin/python -m evals.run_exam tinker                       # Inkling-2-Mini on Tinker
+    .venv/bin/python -m evals.run_exam tinker --arg effort=0.6      # with more thinking
     .venv/bin/python -m evals.run_exam my_package.my_module:MyAgent --arg model=xyz
 
 The agent is a name from AGENTS, or "module:Class" for any class that
 implements evals.agent.Agent. Each `--arg key=value` goes to the constructor
 of the agent.
 
+The command reads secrets from the .env file.
 Without --url, the command starts the environment server in this program.
 A run of 100 tickets saves its score card to results/.
 """
@@ -16,12 +19,16 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import pathlib
 import sys
+
+from dotenv import load_dotenv
 
 from .exam import EXAM_TICKETS, print_card, run_exam, start_local_server
 
 AGENTS = {
     "claude-code": "evals.agents.claude_code:ClaudeCodeAgent",
+    "tinker": "evals.agents.tinker_agent:TinkerAgent",
 }
 
 
@@ -44,6 +51,7 @@ def main(argv=None):
     parser.add_argument("--quiet", action="store_true", help="do not show each tool call")
     args = parser.parse_args(argv)
 
+    load_dotenv(pathlib.Path(__file__).resolve().parent.parent / ".env")
     agent = load_agent(args.agent, dict(a.split("=", 1) for a in args.arg))
     if args.name:
         agent.name = args.name

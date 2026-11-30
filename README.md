@@ -64,6 +64,7 @@ evals/                              THE EXAM: test a model or an agent on 100 ti
   exam.py                             the exam loop and the score card
   agent.py                            the Agent interface: reset() and act()
   agents/claude_code.py               Claude, through the Claude Code harness
+  agents/tinker_agent.py              a model on Thinking Machines' Tinker service, for example Inkling-2-Mini
 results/                            saved score cards, one file for each agent
 tests/
   test_environment.py               one test for each type of environment defect
@@ -78,8 +79,11 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.12.
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e refund_desk_env pytest
+uv pip install --python .venv/bin/python -e refund_desk_env pytest tinker-cookbook
 ```
+
+To test a model on Tinker, copy `.env.example` to `.env`. Then paste your
+Tinker API key after `TINKER_API_KEY=`.
 
 ## Commands
 
@@ -134,6 +138,11 @@ command starts the environment server for you:
 .venv/bin/python -m evals.run_exam claude-code --tickets 100
 ```
 
+```bash
+.venv/bin/python -m evals.run_exam tinker --tickets 100
+```
+
 The ClaudeCode agent uses the Claude Code command-line tool and your login.
+The Tinker agent tests ThinkingMachines models (Inkling-2-Mini) on Tinker.
 To test a different model or harness, write a class with `reset()` and
 `act()`. For the procedure, read [the exam](docs/4-exam.md).
