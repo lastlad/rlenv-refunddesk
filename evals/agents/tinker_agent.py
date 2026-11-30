@@ -12,6 +12,7 @@ To test a model that you trained on Tinker, give the checkpoint path:
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from typing import Optional
@@ -23,12 +24,17 @@ MODEL = "thinkingmachines/Inkling-2-Mini"
 
 class TinkerAgent:
     def __init__(self, model: str = MODEL, model_path: Optional[str] = None, effort: float = 0.3,
-                 max_tokens: int = 4096, temperature: float = 0.0, sampler=None):
+                 max_tokens: int = 4096, temperature: float = 0.0, renderer: Optional[str] = None,
+                 sampler=None):
         """
         model:       the base model on Tinker. It also selects the renderer and the tokenizer.
         model_path:  a tinker:// path to trained weights, instead of the base model.
         effort:      Inkling's thinking effort, from 0 to 1. More effort uses more tokens.
+                     Only renderers with an effort setting use it, for example Inkling.
         temperature: 0 gives the most likely answer, so that two exams give similar results.
+        renderer:    the Tinker Cookbook renderer. The default is the recommended renderer
+                     for the model. For example, Qwen3 has "qwen3" (with thinking) and
+                     "qwen3_disable_thinking".
         sampler:     a sampling client to use instead of Tinker; the tests give a fake one.
         """
         if sampler is None and not os.environ.get("TINKER_API_KEY"):
@@ -39,14 +45,16 @@ class TinkerAgent:
 
         self.model = model_path or model
         self.name = (model_path.rstrip("/").split("/")[-1] if model_path else model.split("/")[-1]).lower().replace("-", "_")
-        self.renderer = renderers.get_renderer(model_info.get_recommended_renderer_names(model)[0],
-                                               get_tokenizer(model), model_name=model)
+        renderer = renderer or model_info.get_recommended_renderer_names(model)[0]
+        self.renderer = renderers.get_renderer(renderer, get_tokenizer(model), model_name=model)
         if sampler is None:
             client = tinker.ServiceClient().create_sampling_client(model_path=model_path,
                                                                     base_model=None if model_path else model)
             sampler = client.result() if callable(getattr(client, "result", None)) else client
         self.sampler = sampler
         self.effort = float(effort)
+        accepts_effort = "effort" in inspect.signature(self.renderer.build_generation_prompt).parameters
+        self.prompt_settings = {"effort": self.effort} if accepts_effort else {}
         self.sampling_params = tinker.SamplingParams(max_tokens=int(max_tokens), temperature=float(temperature),
                                                      stop=self.renderer.get_stop_sequences())
         self.input_tokens = 0
@@ -77,7 +85,7 @@ class TinkerAgent:
         return call
 
     def _sample(self) -> list:
-        prompt = self.renderer.build_generation_prompt(self.messages, effort=self.effort)
+        prompt = self.renderer.build_generation_prompt(self.messages, **self.prompt_settings)
         response = self.sampler.sample(prompt, num_samples=1, sampling_params=self.sampling_params).result()
         tokens = response.sequences[0].tokens
         self.input_tokens += prompt.length
