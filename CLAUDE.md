@@ -19,11 +19,12 @@ uv pip install --python .venv/bin/python -e refund_desk_env pytest tinker-cookbo
 .venv/bin/openenv validate refund_desk_env --level static --skip-build
 .venv/bin/python -m evals.run_exam claude-code                               # 6 tickets; --tickets 100 for the full exam
 .venv/bin/python -m evals.run_exam mlx --tickets 100 --rules changed --quiet
+(cd lean && lake build)                                                      # the Lean proofs (needs elan)
 ```
 
 - `run_exam` takes an agent name from `AGENTS` (`claude-code`, `tinker`, `mlx`) or `module:Class`, and `--arg key=value` for the constructor. Without `--url` it starts a server in the same process on a free port.
 - Only a 100-ticket run saves a score card, to `results/<name>.json` (or `results/changed_rules/`).
-- There is no linter or build step.
+- There is no linter. The only build step is `lake build` for the Lean proofs in `lean/`.
 
 ## Architecture
 
@@ -49,6 +50,7 @@ uv pip install --python .venv/bin/python -e refund_desk_env pytest tinker-cookbo
 - **The exam must not change silently.** It uses seeds 1,000,000–1,000,099, and the same seed must always give the same task. Saved score cards depend on exact task generation, rulebook text, tool docstrings and `text_tool_calls` prompts.
 - **One server per test session.** Servers in one process share the same app, so stopping one closes the others' sessions. Tests use the `server_url` fixture in `conftest.py`.
 - `issue_refund` takes a `StrictInt` amount, so that `"12"` is rejected and not converted.
+- **`lean/` mirrors `policy.py` and `rewards.py`.** A change to a rule or a reward goes in the Lean copy too. `tests/test_lean_policy.py` compares the two policies on boundary inputs and fails if a proof breaks or uses `sorry`.
 
 ## Constraints
 

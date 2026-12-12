@@ -1,0 +1,9 @@
+name = "refund_desk_proofs"
+defaultTargets = ["RefundDesk", "policy_table"]
+
+[[lean_lib]]
+name = "RefundDesk"
+
+[[lean_exe]]
+name = "policy_table"
+root = "Main"

@@ -13,6 +13,8 @@ Read these pages in this sequence:
    call.
 3. [The checks](3-checks.md): the tests and `openenv validate`.
 4. [The exam](4-exam.md): how to test a model or an agent on 100 tickets.
+5. [The proofs](5-proofs.md): Lean proofs about the policy and the reward
+   functions, for all tickets.
 
 ## Terms
 
