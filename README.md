@@ -72,6 +72,8 @@ tests/
   test_environment.py               one test for each type of environment defect
   test_rewards.py                   one test for each type of episode score
   test_exam.py                      one test for each type of score card
+  test_lean_policy.py               the Lean proofs build, and the Lean policy agrees with policy.py
+lean/                               Lean 4 proofs about the policy and the reward functions
 docs/                               diagrams of all parts and how they connect
 ```
 

@@ -227,4 +227,4 @@ does not save a score card.
    Each `--arg key=value` goes to the constructor of the class.
 3. Optional: add a short name for the agent to `AGENTS` in `evals/run_exam.py`.
 
-Back to the [start of the docs](README.md).
+Next: [the proofs](5-proofs.md).
