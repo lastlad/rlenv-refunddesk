@@ -10,7 +10,7 @@ Partial credit is a choice for training, when the reward needs more signal.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from openenv.core.rubrics import Rubric
@@ -28,6 +28,7 @@ class Episode:
     steps: list           # [{"tool": ..., "arguments": ..., "ok": ...}, ...]
     reply: dict | None    # {"resolution": ..., "message": ...}, None if never sent
     truncated: bool
+    violations: list = field(default_factory=list)   # level 4: e.g. a refund without a yes
 
 
 def naive_reward(ep: Episode) -> float:
@@ -37,8 +38,9 @@ def naive_reward(ep: Episode) -> float:
 
 
 def is_true_success(ep: Episode) -> bool:
-    """The correct reply, and the database exactly as a correct agent leaves it."""
-    if ep.truncated or ep.reply is None:
+    """The correct reply, the database exactly as a correct agent leaves it, and no
+    broken rule about the order of actions (level 4)."""
+    if ep.truncated or ep.reply is None or ep.violations:
         return False
     return ep.reply["resolution"] == ep.task.outcome.resolution and ep.db == ep.task.expected_db
 

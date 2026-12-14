@@ -11,7 +11,7 @@ The repository has two versions of the environment:
 | Version | Package | Tickets | Difficulty |
 |---|---|---|---|
 | v1 | `refund_desk_v1_env/` | One item, 5 rules, 6 tools | Strong models get 100/100. Start here to learn the parts |
-| v2 | `refund_desk_v2_env/` | Many lines, coupons, bundles, currencies and payments, in levels | Harder. The levels 1 and 3 are available now. Read [the v2 environment](docs/v2/1-environment.md) |
+| v2 | `refund_desk_v2_env/` | Many lines, coupons, bundles, currencies and payments, in levels | Harder. The levels 1, 3 and 4 are available now. Read [the v2 environment](docs/v2/1-environment.md) |
 
 The rest of this page shows v1. v2 has the same parts.
 

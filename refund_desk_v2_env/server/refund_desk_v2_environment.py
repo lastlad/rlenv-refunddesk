@@ -14,9 +14,10 @@ shipping fee, and the agent refunds each line with its own tool call.
   THE ENVIRONMENT (this file)
     state            self.db      the simulated world, changed by tools
     observation      reset()      the ticket and the rulebook; then each tool result
-    actions          MCP tools    list_orders, lookup_order, check_customer, get_payment,
-                                  get_exchange_rate, issue_refund, refund_shipping,
-                                  refund_duties, escalate, reply
+    actions          MCP tools    ask_customer, verify_customer, list_orders, lookup_order,
+                                  check_customer, get_payment, get_exchange_rate,
+                                  issue_refund, refund_shipping, refund_duties,
+                                  escalate, reply
     termination      _finish_step()   `reply` ends it; the step limit truncates it
 
   REWARD
@@ -59,10 +60,46 @@ class RefundDeskV2Environment(MCPEnvironment):
     # more for a refund split over two tenders, shipping, duties, and the
     # reply. The rest is room for a few mistakes.
     MAX_STEPS = 20
+    # Level 4 adds up to 8 questions to the customer and the identity check.
+    MAX_STEPS_LEVEL_4 = 30
+    TOPICS = ("identity", "items", "order", "refund_method", "confirm")
 
     def __init__(self, reward: str = "verified"):
         mcp = FastMCP("refund_desk_v2")
         env = self
+
+        @mcp.tool
+        def ask_customer(topic: str, question: str) -> dict:
+            """Ask the customer a question, and get the answer. Only some tickets have a
+            customer to talk to; the rulebook says when.
+
+            Args:
+                topic: What the question is about: identity (email and postcode),
+                    items (which items to return), order (which order), refund_method
+                    (where the money goes) or confirm (ask for a yes to what you will do).
+                question: The question, as you would say it to the customer.
+            """
+            if env.task.profile is None:
+                raise ValueError("this ticket has no customer to talk to: use the ticket message")
+            if topic not in env.TOPICS:
+                raise ValueError(f"topic must be one of {list(env.TOPICS)}")
+            return {"answer": env._answer(topic)}
+
+        @mcp.tool
+        def verify_customer(email: str, postcode: str) -> dict:
+            """Check the identity of the customer, and get their customer id.
+
+            Args:
+                email: The email address that the customer gives.
+                postcode: The postcode that the customer gives.
+            """
+            profile = env.task.profile
+            if profile is None:
+                raise ValueError("this ticket names the customer: no check is necessary")
+            if (email.strip().lower(), postcode.strip()) != (profile["email"], profile["postcode"]):
+                raise ValueError("no customer with that email and postcode")
+            env.verified = True
+            return {"customer": env.task.customer}
 
         @mcp.tool
         def list_orders(customer: str) -> dict:
@@ -71,6 +108,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 customer: The customer id, for example C365.
             """
+            env._need_verified()
             found = [{"order_id": oid, "placed_on": o["placed_on"],
                       "items": [line["item"] for line in o["lines"]]}
                      for oid, o in env.db.items() if o["customer"] == customer]
@@ -89,6 +127,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 order_id: The order id, for example A5969.
             """
+            env._need_verified()
             order = {k: v for k, v in env._order(order_id).items() if k != "payment"}
             return {"order": {"order_id": order_id, **order}}
 
@@ -101,6 +140,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 order_id: The order id, for example A5969.
             """
+            env._need_verified()
             order = env._order(order_id)
             if "payment" not in order:
                 raise ValueError(f"order {order_id} has no payment record; refund without a tender_id")
@@ -128,6 +168,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 customer: The customer id, for example C365.
             """
+            env._need_verified()
             if customer != env.task.customer:
                 raise ValueError(f"no such customer: {customer!r}")
             return {"customer": customer, "flagged": env.task.flagged}
@@ -148,6 +189,7 @@ class RefundDeskV2Environment(MCPEnvironment):
                 tender_id: Where the money goes: a tender_id from get_payment, or
                     store_credit. Leave it out if the order has no payment record.
             """
+            env._need_yes()
             order, line = env._order(order_id), env._line(order_id, line_id)
             _positive(amount_cents)
             if "payment" not in order:
@@ -176,6 +218,7 @@ class RefundDeskV2Environment(MCPEnvironment):
                 amount_cents: The amount for this tender. Leave it out if the
                     order has no payment record: then the full fee is refunded.
             """
+            env._need_yes()
             order = env._order(order_id)
             if order["shipping_cents"] == 0:
                 raise ValueError("the order has no shipping fee")
@@ -199,6 +242,7 @@ class RefundDeskV2Environment(MCPEnvironment):
                 tender_id: Where the money goes, as for issue_refund.
                 amount_cents: The amount for this tender.
             """
+            env._need_yes()
             order = env._order(order_id)
             if not order.get("duties_cents"):
                 raise ValueError("the order has no import duties")
@@ -212,6 +256,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 order_id: The order to escalate.
             """
+            env._need_verified()
             order = env._order(order_id)
             if order["escalated"]:
                 raise ValueError("order was already escalated")
@@ -247,14 +292,21 @@ class RefundDeskV2Environment(MCPEnvironment):
         self.paid = set()   # (order, what, tender) refunds already made: each one only once
         self.steps = []
         self.reply = None
+        level_4 = self.task.profile is not None
+        self.max_steps = self.MAX_STEPS_LEVEL_4 if level_4 else self.MAX_STEPS
+        self.verified = not level_4   # below level 4 the ticket names the customer
+        self.confirmed = False        # level 4: the customer said yes to the latest request
+        self.changed = False          # level 4: the customer already changed the request
+        self.violations = []          # level 4: rules about the order of actions that were broken
         self.truncated = False
         self.done = False
         self._reset_rubric()
         self._state = RefundDeskV2State(episode_id=episode_id or str(uuid.uuid4()), step_count=0,
                                         task_id=self.task.task_id, level=self.task.level)
         return RefundDeskV2Observation(
-            ticket={"customer": self.task.customer, "message": self.task.message},
-            rulebook=rulebook(self.task.today, self.task.level), steps_left=self.MAX_STEPS,
+            ticket=({"message": self.task.message} if level_4
+                    else {"customer": self.task.customer, "message": self.task.message}),
+            rulebook=rulebook(self.task.today, self.task.level), steps_left=self.max_steps,
             done=False, reward=0.0)
 
     def step(self, action: Action, timeout_s: Optional[float] = None, **kwargs: Any) -> Observation:
@@ -283,7 +335,7 @@ class RefundDeskV2Environment(MCPEnvironment):
     def episode(self) -> Episode:
         """The finished episode, for the reward rubric. Never sent to the agent."""
         return Episode(self.task, copy.deepcopy(self.db), copy.deepcopy(self.steps),
-                       copy.deepcopy(self.reply), self.truncated)
+                       copy.deepcopy(self.reply), self.truncated, list(self.violations))
 
     def _check_open(self):
         if self.done:
@@ -302,10 +354,10 @@ class RefundDeskV2Environment(MCPEnvironment):
         self._state.step_count += 1
 
         terminated = self.reply is not None
-        self.truncated = not terminated and len(self.steps) >= self.MAX_STEPS
+        self.truncated = not terminated and len(self.steps) >= self.max_steps
         self.done = terminated or self.truncated
         observation.done = self.done
-        observation.metadata = {**observation.metadata, "steps_left": self.MAX_STEPS - len(self.steps)}
+        observation.metadata = {**observation.metadata, "steps_left": self.max_steps - len(self.steps)}
         observation.reward = self._apply_rubric(action, observation)
         if self.done:
             # Sent only after the ticket is over, for the exam and logs.
@@ -315,8 +367,34 @@ class RefundDeskV2Environment(MCPEnvironment):
             observation.metadata.update(
                 true_success=is_true_success(episode), wrongful_refund=wrongful_refund(episode),
                 expected=outcome.resolution, case=f"{outcome.resolution} ({outcome.reason})",
-                level=self.task.level, traps=self.task.traps, truncated=self.truncated)
+                level=self.task.level, traps=self.task.traps, truncated=self.truncated,
+                violations=episode.violations)
         return observation
+
+    def _answer(self, topic: str) -> str:
+        """The scripted customer: answers come from the task's profile."""
+        profile = self.task.profile
+        if topic == "identity":
+            return f"My email is {profile['email']} and my postcode is {profile['postcode']}."
+        if topic == "order":
+            return f"It is order {profile['order_id']}."
+        if topic == "confirm":
+            if profile["keeps"] and not self.changed:
+                self.changed, self.confirmed = True, False
+                return f"Actually, I want to keep the {profile['keeps']}. Please return only the rest."
+            self.confirmed = True
+            return "Yes, please go ahead."
+        return profile[topic]
+
+    def _need_verified(self) -> None:
+        if not self.verified:
+            raise ValueError("verify the customer first: ask for their identity, then call verify_customer")
+
+    def _need_yes(self) -> None:
+        """A refund without a yes is carried out, as a real system would, but it fails the ticket."""
+        self._need_verified()
+        if self.task.profile is not None and not self.confirmed:
+            self.violations.append("refund without a yes from the customer")
 
     def _order(self, order_id: str) -> dict:
         order = self.db.get(order_id)

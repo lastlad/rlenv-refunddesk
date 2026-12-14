@@ -12,14 +12,16 @@ from refund_desk_v2_env.server.tasks import make_task
 
 EXAM_SEEDS = range(SEED_START, SEED_START + TICKETS_PER_LEVEL)
 LEVEL_3_SEEDS = range(SEED_START + 2 * TICKETS_PER_LEVEL, SEED_START + 3 * TICKETS_PER_LEVEL)
+LEVEL_4_SEEDS = range(SEED_START + 3 * TICKETS_PER_LEVEL, SEED_START + 4 * TICKETS_PER_LEVEL)
 # A change to these values changes the exam tickets of a level. Change them
 # only on purpose, and never after the v2 exam is frozen.
-FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0"}
+FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0", 4: "347e672cd58e1f0a"}
 LEVEL_1_TRAPS = {"coupon", "half", "final_sale", "outside_window", "partial_bundle", "whole_bundle",
                  "shipping", "flagged", "over_limit"}
 LEVEL_3_TRAPS = {"currency", "jpy", "rate_date", "no_conversion", "damaged", "duties", "split_tender",
                  "expired_card", "chargeback", "store_credit_request", "other_method_request",
                  "false_damage_claim"}
+LEVEL_4_TRAPS = {"vague_items", "two_orders", "change_of_mind"}
 
 
 def test_the_same_seed_always_gives_the_same_ticket():
@@ -34,7 +36,7 @@ def test_the_exam_tickets_of_a_level_do_not_change(level):
     for seed in range(SEED_START + TICKETS_PER_LEVEL * (level - 1), SEED_START + TICKETS_PER_LEVEL * level):
         task = make_task(seed, level)
         parts.append([task.message, task.orders, task.expected_db, task.outcome.resolution,
-                      rulebook(task.today, level)])
+                      rulebook(task.today, level)] + ([task.profile] if task.profile else []))
     assert hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16] == FINGERPRINTS[level]
 
 
@@ -72,6 +74,35 @@ def test_the_level_3_exam_has_every_resolution_and_every_trap():
     assert set(resolutions) == set(RESOLUTIONS)
     assert set(traps) == LEVEL_1_TRAPS | LEVEL_3_TRAPS
     assert traps["rate_date"] >= 3 and traps["no_conversion"] >= 3
+
+
+def test_the_level_4_exam_has_every_resolution_and_every_trap():
+    resolutions, traps = Counter(), Counter()
+    for seed in LEVEL_4_SEEDS:
+        task = make_task(seed, 4)
+        resolutions[task.outcome.resolution] += 1
+        traps.update(task.traps)
+    assert set(resolutions) == set(RESOLUTIONS)
+    assert set(traps) == LEVEL_1_TRAPS | LEVEL_3_TRAPS | LEVEL_4_TRAPS
+    assert all(traps[trap] >= 5 for trap in LEVEL_4_TRAPS), traps
+
+
+def test_only_a_level_4_ticket_has_a_customer_to_talk_to():
+    assert make_task(SEED_START, 1).profile is None and make_task(SEED_START, 3).profile is None
+    for seed in LEVEL_4_SEEDS:
+        task = make_task(seed, 4)
+        assert task.customer not in task.message and task.profile["order_id"] == task.order_id
+        if "vague_items" in task.traps:
+            assert not any(line["item"] in task.message for line in task.orders[task.order_id]["lines"])
+
+
+def test_a_change_of_mind_removes_one_line_from_the_answer():
+    for seed in LEVEL_4_SEEDS:
+        task = make_task(seed, 4)
+        if task.profile["keeps"]:
+            kept = [line for line in task.orders[task.order_id]["lines"] if line["item"] == task.profile["keeps"]]
+            assert kept and kept[0]["line_id"] not in task.returned
+            assert task.profile["keeps"] in task.message or "vague_items" in task.traps
 
 
 def test_a_level_3_customer_pays_in_the_currency_of_the_country():

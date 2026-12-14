@@ -74,10 +74,14 @@ def _work_ticket(env, agent: Agent, seed: int, reset_kwargs: dict, tools: list, 
             reply = call.arguments.get("resolution")
         if show:
             print(f"  {call.name}({json.dumps(call.arguments)})" + (f"   <- rejected: {error}" if error else ""))
+            if call.name == "ask_customer" and error is None:
+                print(f"    customer: {_data(observation.result)['answer']}")
         if result.done:
             info = observation.metadata
             if show:
                 verdict = "ok" if info["true_success"] else f"FAIL (should be {info['case']})"
+                if info.get("violations"):
+                    verdict += f"; broke a rule: {info['violations'][0]}"
                 print(f"  => {verdict}   reward {result.reward:+.2f}")
             return {"metadata": info, "reply": reply, "steps": steps}
         last = ToolResult(call.name, _data(observation.result), error, observation.metadata["steps_left"])

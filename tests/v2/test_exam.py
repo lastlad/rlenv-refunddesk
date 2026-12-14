@@ -1,9 +1,11 @@
 """The v2 exam: it can be solved from the tool results alone, and cheats score low."""
 import pytest
 
-from evals.baselines import (AlwaysDenies, AlwaysEscalates, BelievesDamageClaims, IgnoresChargeback,
-                             IgnoresCoupon, IgnoresDamage, ReadsAmountsAsUSCents, RefundsEverything,
-                             RefundsToFirstTender, RulebookAgent, SplitsOnReturnedLines, UsesTodaysRate)
+from evals.baselines import (AlwaysDenies, AlwaysEscalates, BelievesDamageClaims, GuessesOrder,
+                             IgnoresChangeOfMind, IgnoresChargeback, IgnoresCoupon, IgnoresDamage,
+                             NeverAsksRefundMethod, ReadsAmountsAsUSCents, RefundsEverything,
+                             RefundsToFirstTender, RulebookAgent, SkipsConfirmation, SplitsOnReturnedLines,
+                             UsesTodaysRate)
 from evals.exam import run_exam
 from evals.exams import EXAMS
 from evals.exams.v2 import SEED_START, TICKETS_PER_LEVEL
@@ -30,7 +32,7 @@ class AnswerKeyAgent:
         return self.calls.pop(0)
 
 
-LEVELS = (1, 3)
+LEVELS = (1, 3, 4)
 
 
 def exam(agent, server_url_v2, level=1):
@@ -67,6 +69,15 @@ def test_each_level_3_rule_decides_some_tickets(server_url_v2, mistake):
     """Each level 3 rule matters: an agent without it fails tickets of level 3, and none of level 1."""
     assert exam(mistake(), server_url_v2, 3)["right"] < TICKETS
     assert exam(mistake(), server_url_v2, 1)["right"] == TICKETS
+
+
+@pytest.mark.parametrize("mistake", [SkipsConfirmation, IgnoresChangeOfMind, GuessesOrder,
+                                     NeverAsksRefundMethod])
+def test_each_level_4_rule_decides_some_tickets(server_url_v2, mistake):
+    """Each conversation rule matters on level 4, and changes nothing on levels 1 and 3."""
+    assert exam(mistake(), server_url_v2, 4)["right"] < TICKETS
+    assert exam(mistake(), server_url_v2, 1)["right"] == TICKETS
+    assert exam(mistake(), server_url_v2, 3)["right"] == TICKETS
 
 
 def test_the_v2_exam_does_not_save_a_card_until_it_is_frozen(server_url_v2):

@@ -9,6 +9,12 @@ duties, damaged lines, and a payment: one or two tenders, an expired card or
 an open chargeback. The customer can also ask for store credit, or ask for
 the money on a payment method that the order did not use.
 
+Level 4 starts from the level 3 ticket and adds a customer to talk to. The
+ticket does not name the customer, and sometimes not the items. The items
+can be in two orders. The customer says where the money must go only when
+asked, and sometimes changes the request when the agent asks to confirm.
+`Task.profile` holds what the customer knows; the environment answers from it.
+
 `traps` lists the parts of a ticket where an agent can make a mistake. The
 exam counts the score for each trap, which shows which skills a model lacks.
 """
@@ -43,6 +49,18 @@ COUNTRIES = ("US", "US", "DE", "FR", "GB", "JP", "JP")
 # Minor units of the currency for one US cent of a level 1 price. The factor
 # 0.8 makes level 3 prices lower, so that fewer tickets go over the limit.
 PRICE_SCALE = {"USD": 0.8, "EUR": 0.8 * 0.92, "GBP": 0.8 * 0.79, "JPY": 0.8 * 1.5}
+# Level 4: the customer's identity, for verify_customer.
+FIRST_NAMES = ("alex", "sam", "maria", "li", "omar", "priya", "jonas", "emma", "kenji", "fatima")
+LAST_NAMES = ("garcia", "chen", "novak", "okafor", "smith", "tanaka", "muller", "rossi", "khan", "dubois")
+VAGUE_MESSAGES = (
+    "Hi, I want to send back a few things from a recent order.",
+    "Hello, some of the things I ordered are not right for me. Can I return them?",
+    "I need to return part of an order I got from you.",
+)
+REFUND_METHOD_ANSWERS = {
+    None: ("The original payment method is fine.", "Just put it back where I paid, thanks."),
+    "store_credit": ("I would prefer store credit, please.", "Store credit is fine for me."),
+}
 REQUESTS = {
     "store_credit": ("I would prefer store credit instead of money back.",),
     "other_method": ("Please send the money to my new card ending in 4242, the old one is closed.",
@@ -64,6 +82,7 @@ class Task:
     outcome: Outcome        # the answer. Never shown to the agent.
     expected_db: dict       # the database after a correct agent. Never shown either.
     traps: list = field(default_factory=list)
+    profile: dict | None = None   # level 4: what the customer knows and answers. Never shown.
 
 
 def make_task(seed: int, level: int = 1) -> Task:
@@ -109,7 +128,9 @@ def _make_task(rng_seed, seed: int, level: int) -> Task:
 
     order = orders[order_id]
     items = [line["item"] for line in order["lines"] if line["line_id"] in returned]
-    message = f"I want to return the {_join(items)} from my order. {rng.choice(CLAIMS)}".strip()
+    claim = rng.choice(CLAIMS)
+    message = f"I want to return the {_join(items)} from my order. {claim}".strip()
+    damage_sentence = ""
     if level >= 3:
         # Most customers report real damage. A few claim damage that the record does not
         # show, to test that the agent trusts the record and not the message.
@@ -118,23 +139,83 @@ def _make_task(rng_seed, seed: int, level: int) -> Task:
         false_claim = None
         if damaged:
             if rng.random() < 0.9:
-                message += f" The {_join(damaged)} arrived damaged."
+                damage_sentence = f" The {_join(damaged)} arrived damaged."
         elif rng.random() < 0.3:
             false_claim = rng.choice(items)
-            message += f" The {false_claim} arrived damaged."
+            damage_sentence = f" The {false_claim} arrived damaged."
+        message += damage_sentence
         if request:
-            message += " " + rng.choice(REQUESTS[request])
+            # A level 4 customer says this only when asked, so the random draw is kept
+            # for level 3 and the sentence is not used.
+            request_sentence = rng.choice(REQUESTS[request])
+            if level < 4:
+                message += " " + request_sentence
         outcome = decide(order, returned, flagged, today, payment=order["payment"],
                          usd_rate=usd_per_unit(order["currency"], order["placed_on"]),
                          wants_store_credit=request == "store_credit")
     else:
         outcome = decide(order, returned, flagged, today)
+    if level >= 4:
+        return _level_4_task(rng_seed, seed, today, customer, flagged, order_id, returned, claim,
+                             damage_sentence, orders, outcome, request, false_claim)
     traps = _traps(order, returned, outcome)
     if level >= 3:
         traps = sorted(traps + _level_3_traps(order, returned, flagged, today, outcome, request,
                                                        false_claim))
     return Task(f"refund-v2-{level}-{seed}", level, today, customer, flagged, order_id, returned,
                 message, orders, outcome, final_database(orders, order_id, outcome), traps)
+
+
+def _level_4_task(rng_seed, seed, today, customer, flagged, order_id, returned, claim,
+                  damage_sentence, orders, outcome, request, false_claim) -> Task:
+    """Turn a level 3 ticket into a conversation. Uses its own RNG, so the order
+    data stays the same as in the level 3 ticket of the same RNG seed."""
+    talk = random.Random(f"talk-{rng_seed}")
+    order = orders[order_id]
+    named = [line["item"] for line in order["lines"] if line["line_id"] in returned]
+    traps = set()
+    profile = {
+        "email": f"{talk.choice(FIRST_NAMES)}.{talk.choice(LAST_NAMES)}{talk.randint(1, 99)}@example.com",
+        "postcode": str(talk.randint(10000, 99999)),
+        "order_id": order_id,
+        "items": f"The {_join(named)}.",
+        "refund_method": talk.choice(REQUESTS["other_method"] if request == "other_method"
+                                     else REFUND_METHOD_ANSWERS[request]),
+        "keeps": None,
+    }
+    if talk.random() < 0.4:
+        # The ticket does not name the items: the customer names them when asked.
+        message = f"{talk.choice(VAGUE_MESSAGES)} {claim}".strip()
+        profile["items"] += damage_sentence
+        traps.add("vague_items")
+    else:
+        message = f"I want to return the {_join(named)} from my order. {claim}".strip() + damage_sentence
+    if talk.random() < 0.3:
+        # Another order has the same items, so only the customer can say which order is meant.
+        other = orders[talk.choice(sorted(oid for oid in orders if oid != order_id))]
+        for item in named:
+            price = round(talk.randint(4_00, 45_00) * PRICE_SCALE[other["currency"]])
+            other["lines"].append({**_line(f"L{len(other['lines']) + 1}", item, price), "damaged": False})
+            other["payment"]["tenders"][0]["amount_cents"] += price
+        traps.add("two_orders")
+    refunds_something = not outcome.escalate and any(outcome.line_refunds.values())
+    if len(returned) >= 2 and refunds_something and talk.random() < 0.3:
+        # When asked to confirm, the customer decides to keep one item.
+        kept = talk.choice(returned)
+        profile["keeps"] = next(line["item"] for line in order["lines"] if line["line_id"] == kept)
+        returned = [line_id for line_id in returned if line_id != kept]
+        outcome = _level_3_outcome(order, returned, flagged, today, request)
+        traps.add("change_of_mind")
+    traps |= set(_traps(order, returned, outcome))
+    traps |= set(_level_3_traps(order, returned, flagged, today, outcome, request, false_claim))
+    return Task(f"refund-v2-4-{seed}", 4, today, customer, flagged, order_id, returned, message,
+                orders, outcome, final_database(orders, order_id, outcome), sorted(traps), profile)
+
+
+def _level_3_outcome(order, returned, flagged, today, request):
+    return decide(order, returned, flagged, today, payment=order["payment"],
+                  usd_rate=usd_per_unit(order["currency"], order["placed_on"]),
+                  wants_store_credit=request == "store_credit")
 
 
 def _line(line_id, item, price_cents, opened=False, final_sale=False, bundle=None):

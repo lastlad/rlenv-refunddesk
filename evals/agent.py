@@ -38,7 +38,7 @@ class Agent(Protocol):
     def reset(self, ticket: dict, rulebook: str, tools: list[dict]) -> None:
         """Start a new ticket.
 
-        ticket:   {"customer": ..., "message": ...}
+        ticket:   {"customer": ..., "message": ...}; a v2 level 4 ticket has no customer
         rulebook: the refund policy, as text
         tools:    the MCP tool definitions: {"name", "description", "input_schema"}
         """

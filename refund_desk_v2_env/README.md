@@ -18,17 +18,19 @@ lines of an order. The order can have a coupon, a shipping fee, bundles and
 final-sale lines. The agent must decide each line and refund it with its own
 tool call.
 
-The tools are `list_orders`, `lookup_order`, `check_customer`, `get_payment`,
-`get_exchange_rate`, `issue_refund`, `refund_shipping`, `refund_duties`,
-`escalate` and `reply`. The `reply` tool ends the ticket. An episode has 20
-steps maximum.
+The tools are `ask_customer`, `verify_customer`, `list_orders`,
+`lookup_order`, `check_customer`, `get_payment`, `get_exchange_rate`,
+`issue_refund`, `refund_shipping`, `refund_duties`, `escalate` and `reply`.
+The `reply` tool ends the ticket. An episode has 20 steps maximum, and 30 on
+level 4.
 
-The tickets come in levels. The levels 1 and 3 are available now.
+The tickets come in levels. The levels 1, 3 and 4 are available now.
 
 | Level | What it adds |
 |---|---|
 | 1 | Orders with 2 to 5 lines, a coupon split with the largest remainder method, shipping fees, bundles, final-sale lines and calendar dates |
 | 3 | International orders and payments: currencies, synthetic exchange rates, import duties, damaged items, two tenders, store credit, expired cards and chargebacks |
+| 4 | A conversation with a scripted customer: an identity check, questions about missing details, and a confirmation before each refund |
 
 The reward is `verified_reward`. It gives +1 if the final database is exactly
 correct, and -1 for a refund that the policy does not allow. It gives 0 for

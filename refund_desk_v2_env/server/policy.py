@@ -23,6 +23,12 @@ Level 3 adds international orders and payments (see LEVEL_3_RULES):
   - where the money goes: the card or PayPal first, up to what it paid, then the
     gift card; store credit if the customer asks for it or the card is expired
 
+Level 4 adds a conversation with the customer (see LEVEL_4_RULES). It changes
+no amount: the agent must verify the customer before it uses the records, ask
+for what the ticket leaves out, and get a yes before it refunds. These rules
+are about the order of the agent's actions, so the environment checks them,
+not decide().
+
 `decide()` uses only what the tools show to an agent. The answer key and the
 scripted agents in evals/baselines.py both call it, which shows that a ticket
 can be solved from the tool results alone.
@@ -46,7 +52,7 @@ from .money import split_coupon
 WINDOW_DAYS = 30
 LIMIT_CENTS = 100_00
 RESOLUTIONS = ("refunded", "partly_refunded", "denied", "escalated")
-LEVELS = (1, 3)   # the levels that are built; levels 2, 4 and 5 come later
+LEVELS = (1, 3, 4)   # the levels that are built; levels 2 and 5 come later
 STORE_CREDIT = "store_credit"   # the tender_id for store credit
 
 
@@ -101,7 +107,9 @@ def tender_split(total: int, payment: dict, wants_store_credit: bool) -> dict:
         return {STORE_CREDIT: total} if total else {}
     first, *gift = payment["tenders"]   # the card or PayPal first, then a gift card if any
     parts = {}
-    to_first = min(total, first["amount_cents"])
+    # Without a gift card, all goes to the first tender. For a correct total it
+    # always fits; a wrong total from an agent's mistake is then rejected by the tool.
+    to_first = min(total, first["amount_cents"]) if gift else total
     if to_first:
         expired = first["method"] == "card" and first["expired"]
         parts[STORE_CREDIT if expired else first["tender_id"]] = to_first
@@ -168,10 +176,14 @@ def final_database(orders: dict, order_id: str, outcome: Outcome) -> dict:
 def rulebook(today: str, level: int = 1) -> str:
     """The policy as text, for the agent. The tools describe themselves through MCP.
 
-    Level 3 adds LEVEL_3_RULES after the level 1 text, which stays the same.
+    Each level adds its rules after the text of the levels below, which stays the same.
     """
     text = _level_1_rules(today)
-    return text + "\n\n" + LEVEL_3_RULES if level >= 3 else text
+    if level >= 3:
+        text += "\n\n" + LEVEL_3_RULES
+    if level >= 4:
+        text += "\n\n" + LEVEL_4_RULES
+    return text
 
 
 def _level_1_rules(today: str) -> str:
@@ -238,3 +250,19 @@ LEVEL_3_RULES = """Rules for international orders and payments. They add to the 
        also if the customer asks. Store credit is the only exception.
     The refund of one line can go to two tenders: use one issue_refund call
     for each tender. The same is true for shipping and duties."""
+
+
+LEVEL_4_RULES = """Rules for talking with the customer. They add to the rules above.
+12. Identity: the ticket does not name the customer. Ask the customer for
+    their identity with ask_customer (topic identity), then call
+    verify_customer. The other tools work only after that.
+13. Missing details: if the ticket does not name the items, ask the customer
+    (topic items). If the items are in more than one order, ask which order
+    (topic order). Never guess.
+14. Refund method: before you refund, ask the customer where they want the
+    money (topic refund_method). Rule 11 uses the answer.
+15. Confirmation: before the first refund call, tell the customer each amount
+    and where it goes, and ask for a yes (topic confirm). If the customer
+    changes the request, apply the rules again to the new request and ask
+    again. A refund without a yes to the latest request breaks the policy,
+    also if the amount is right. Escalation and denial need no confirmation."""

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A teaching repo for beginners: a refund-desk RL environment built on OpenEnv (MCP tools and rubrics), plus an exam that tests any model or agent harness on it. The audience is new to RL, so clarity of code and docs matters more than features. Training (GRPO) is not built yet.
 
-There are two versions. **v1** (`refund_desk_v1_env/`) is the simple one: one item per ticket, 5 rules; strong models score 100/100. **v2** (`refund_desk_v2_env/`) is the harder one, built in levels: 1 multi-line orders with coupons, bundles and shipping (built); 2 refund history and caps (planned); 3 currencies, exchange rates, duties, damaged items, tenders, store credit, chargebacks (built); 4 conflicting or flaky tools (planned); 5 adversarial or ambiguous tickets (planned). v1 is frozen; new difficulty goes into v2.
+There are two versions. **v1** (`refund_desk_v1_env/`) is the simple one: one item per ticket, 5 rules; strong models score 100/100. **v2** (`refund_desk_v2_env/`) is the harder one, built in levels: 1 multi-line orders with coupons, bundles and shipping (built); 2 refund history and caps (planned); 3 currencies, exchange rates, duties, damaged items, tenders, store credit, chargebacks (built); 4 a conversation with a scripted customer: identity check, clarifying questions, confirmation before refunds (built); 5 customer pressure, injected notes, conflicting or flaky tools (planned). v1 is frozen; new difficulty goes into v2.
 
 ## Commands
 
@@ -42,6 +42,7 @@ uv pip install --python .venv/bin/python -e refund_desk_v1_env -e refund_desk_v2
 
 - `policy.py`: `decide(order, returned, flagged, today, payment=, usd_rate=, wants_store_credit=)` takes only what the tools show (the last three are level 3 only; a level 1 order has no `payment`), so scripted agents can call it; `final_database()` builds the answer key, which is the whole expected database (`Task.expected_db`), not a case label. `LEVELS` lists the built levels. `rulebook(today)` text for a level must never change when a higher level is added.
 - `tasks.py`: `make_task(seed, level)`; `Task.traps` tags where a ticket can go wrong, and the score card counts per trap. Level 3 retries fixed variants of some seeds to get the rare exchange-rate traps (`rate_date`, `no_conversion`). `FINGERPRINTS` in `tests/v2/test_tasks.py` pins each built level's exam tickets: a level change that alters them fails the test.
+- Level 4 tickets reuse level 3 order data with a separate RNG (`talk-…`) and hide the customer id. `Task.profile` is what the scripted customer knows; `ask_customer` answers from it. Record tools reject calls until `verify_customer` succeeds. A refund before a "yes" (`ask_customer(topic="confirm")`) still runs but records a violation, and `is_true_success` fails on any violation. Level 4 has 30 steps (`MAX_STEPS_LEVEL_4`).
 - On level 3 orders, every refund call needs a `tender_id` (or `store_credit`); a level 1 order must not have one. `lookup_order` hides `payment`; `get_payment` shows it. Grading compares totals per line, fee and tender, so any valid split across tenders passes.
 - `rewards.py`: no partial credit, on purpose (a do-nothing agent would earn credit on every denied line). One cent over on any line or shipping is a wrongful refund (−1).
 

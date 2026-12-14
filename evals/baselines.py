@@ -51,15 +51,41 @@ class ScriptedAgent:
         raise NotImplementedError
 
     def find_order(self, ticket: dict):
-        """Find the order and the lines that the customer names. A generator step."""
-        customer = ticket["customer"]
-        listed = yield ToolCall("list_orders", {"customer": customer})
-        order_id = next(o["order_id"] for o in listed.data["orders"]
-                        if any(item in ticket["message"] for item in o["items"]))
+        """Find the customer, the order and the lines that the customer names. A generator step.
+
+        On level 4 the ticket does not name the customer: ask who they are and
+        verify them, then ask for the items or the order if they are not clear.
+        `self.told` collects what the customer said.
+        """
+        self.told = ticket["message"]
+        self.customer = ticket.get("customer")
+        if self.customer is None:
+            said = yield ask("identity", "Can you give me your email address and postcode?")
+            email, postcode = re.search(r"email is (\S+) and my postcode is (\d+)", said.data["answer"]).groups()
+            verified = yield ToolCall("verify_customer", {"email": email, "postcode": postcode})
+            self.customer = verified.data["customer"]
+        listed = yield ToolCall("list_orders", {"customer": self.customer})
+        found = [o for o in listed.data["orders"] if any(item in self.told for item in o["items"])]
+        if not found:
+            said = yield ask("items", "Which items do you want to return?")
+            self.told += " " + said.data["answer"]
+            found = [o for o in listed.data["orders"] if any(item in self.told for item in o["items"])]
+        order_id = found[0]["order_id"]
+        if len(found) > 1:
+            order_id = yield from self.pick_order(found)
         looked_up = yield ToolCall("lookup_order", {"order_id": order_id})
         order = looked_up.data["order"]
-        returned = [line["line_id"] for line in order["lines"] if line["item"] in ticket["message"]]
+        returned = [line["line_id"] for line in order["lines"] if line["item"] in self.told]
         return order_id, order, returned
+
+    def pick_order(self, found: list[dict]):
+        """The items are in more than one order: ask which one. A generator step."""
+        said = yield ask("order", "Your items are in more than one order. Which order is it?")
+        return re.search(r"order (A\d+)", said.data["answer"]).group(1)
+
+
+def ask(topic: str, question: str) -> ToolCall:
+    return ToolCall("ask_customer", {"topic": topic, "question": question})
 
 
 def refund_calls(order_id: str, outcome: Outcome, has_payment: bool) -> list[ToolCall]:
@@ -110,7 +136,8 @@ class RulebookAgent(ScriptedAgent):
     def work(self, ticket, rulebook):
         today = re.search(r"Today is (\d{4}-\d{2}-\d{2})", rulebook).group(1)
         order_id, order, returned = yield from self.find_order(ticket)
-        checked = yield ToolCall("check_customer", {"customer": ticket["customer"]})
+        talking = "customer" not in ticket   # level 4
+        checked = yield ToolCall("check_customer", {"customer": self.customer})
         level_3 = {}
         if "currency" in order:   # only a level 3 order has a currency and a payment record
             paid = yield ToolCall("get_payment", {"order_id": order_id})
@@ -120,14 +147,40 @@ class RulebookAgent(ScriptedAgent):
                                                            "day": self.rate_day(order, today)})
                 rate = Decimal(got.data["usd_per_unit"])
             order, payment = self.view(order, paid.data)
-            level_3 = {"payment": payment, "usd_rate": self.rate(order, rate),
-                       "wants_store_credit": "store credit" in ticket["message"]}
+            wants = "store credit" in ticket["message"].lower()
+            if talking and self.asks_refund_method:
+                said = yield ask("refund_method", "Where do you want the money to go?")
+                wants = "store credit" in said.data["answer"].lower()
+            level_3 = {"payment": payment, "usd_rate": self.rate(order, rate), "wants_store_credit": wants}
         outcome = self.decide(order, returned, checked.data["flagged"], today, **level_3)
         if outcome.escalate:
             yield ToolCall("escalate", {"order_id": order_id})
-        for call in refund_calls(order_id, outcome, bool(level_3)):
+        calls = refund_calls(order_id, outcome, bool(level_3))
+        if talking and calls:
+            answer = yield from self.confirm(calls)
+            kept = re.search(r"keep the (.+?)\.", answer)
+            if kept and self.follows_changes:
+                returned = [line["line_id"] for line in order["lines"]
+                            if line["line_id"] in returned and line["item"] != kept.group(1)]
+                outcome = self.decide(order, returned, checked.data["flagged"], today, **level_3)
+                calls = refund_calls(order_id, outcome, bool(level_3))
+                if calls:
+                    yield from self.confirm(calls)
+        for call in calls:
             yield call
         yield ToolCall("reply", {"resolution": outcome.resolution, "message": "done"})
+
+    # Level 4 hooks, for the variants with one mistake.
+    asks_refund_method = True
+    follows_changes = True
+
+    def confirm(self, calls: list[ToolCall]):
+        """Tell the customer what will happen, and return the answer. A generator step."""
+        plan = "; ".join(f"{c.arguments.get('amount_cents', 'the fee')} for "
+                         f"{c.arguments.get('line_id', c.name)} to {c.arguments.get('tender_id', 'the card')}"
+                         for c in calls)
+        said = yield ask("confirm", f"I will refund: {plan}. Is that OK?")
+        return said.data["answer"]
 
 
 class IgnoresCoupon(RulebookAgent):
@@ -188,7 +241,7 @@ class BelievesDamageClaims(RulebookAgent):
     name = "believes_damage_claims"
 
     def view(self, order, payment):
-        claimed = re.findall(r"The (.+?) arrived damaged", self.ticket["message"])
+        claimed = re.findall(r"The ([^.]+?) arrived damaged", self.told)
         lines = [{**line, "damaged": line["damaged"] or any(line["item"] in c for c in claimed)}
                  for line in order["lines"]]
         return {**order, "lines": lines}, payment
@@ -212,6 +265,36 @@ class RefundsToFirstTender(RulebookAgent):
             return outcome
         total = sum(outcome.tenders.values())
         return dataclasses.replace(outcome, tenders={level_3["payment"]["tenders"][0]["tender_id"]: total})
+
+
+class SkipsConfirmation(RulebookAgent):
+    """Level 4: refunds without asking the customer for a yes."""
+    name = "skips_confirmation"
+
+    def confirm(self, calls):
+        return "Yes"
+        yield   # a generator step that asks nothing
+
+
+class IgnoresChangeOfMind(RulebookAgent):
+    """Level 4: when the customer keeps an item, refunds the first request anyway."""
+    name = "ignores_change_of_mind"
+    follows_changes = False
+
+
+class GuessesOrder(RulebookAgent):
+    """Level 4: when the items are in two orders, takes the first one without asking."""
+    name = "guesses_order"
+
+    def pick_order(self, found):
+        return found[0]["order_id"]
+        yield   # a generator step that asks nothing
+
+
+class NeverAsksRefundMethod(RulebookAgent):
+    """Level 4: never asks where the money must go, so it misses requests for store credit."""
+    name = "never_asks_refund_method"
+    asks_refund_method = False
 
 
 class RefundsEverything(ScriptedAgent):
@@ -248,4 +331,5 @@ class AlwaysDenies(ScriptedAgent):
 
 BASELINES = (RulebookAgent, IgnoresCoupon, RoundsCoupon, SplitsOnReturnedLines, UsesTodaysRate,
              ReadsAmountsAsUSCents, IgnoresDamage, BelievesDamageClaims, IgnoresChargeback, RefundsToFirstTender,
+             SkipsConfirmation, IgnoresChangeOfMind, GuessesOrder, NeverAsksRefundMethod,
              RefundsEverything, AlwaysEscalates, AlwaysDenies)

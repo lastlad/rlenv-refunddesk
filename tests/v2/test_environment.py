@@ -7,7 +7,7 @@ from refund_desk_v2_env.server.refund_desk_v2_environment import RefundDeskV2Env
 from .answer_key import correct_calls
 
 SEED = 2_000_001
-TOOLS = {"list_orders", "lookup_order", "check_customer", "get_payment", "get_exchange_rate",
+TOOLS = {"ask_customer", "verify_customer", "list_orders", "lookup_order", "check_customer", "get_payment", "get_exchange_rate",
          "issue_refund", "refund_shipping", "refund_duties", "escalate", "reply"}
 
 
@@ -129,6 +129,74 @@ def test_an_expired_card_and_an_overpaid_tender_are_rejected(env):
     gift = order["payment"]["tenders"][1]["amount_cents"]
     assert "more than was paid" in env.step(call("issue_refund", order_id=oid, line_id="L1",
                                                  amount_cents=gift + 1, tender_id="T2")).error.message
+
+
+def level_4_ticket(env, condition=lambda task: True):
+    """Reset to the first level 4 ticket that meets the condition."""
+    for seed in range(2_000_150, 2_001_000):
+        env.reset(seed=seed, level=4)
+        if condition(env.task):
+            return env.task
+    raise AssertionError("no such ticket")
+
+
+def verify(env):
+    profile = env.task.profile
+    return env.step(call("verify_customer", email=profile["email"], postcode=profile["postcode"]))
+
+
+def run(env, calls):
+    for tool_call in calls:
+        observation = env.step(call(tool_call.name, **tool_call.arguments))
+    return observation
+
+
+def test_a_level_4_ticket_does_not_name_the_customer(env):
+    task = level_4_ticket(env)
+    start = env.reset(seed=int(task.task_id.rsplit("-", 1)[1]), level=4)
+    assert start.ticket == {"message": task.message} and start.steps_left == env.MAX_STEPS_LEVEL_4
+    answer = env.step(call("ask_customer", topic="identity", question="Who are you?")).result.data["answer"]
+    assert task.profile["email"] in answer and task.profile["postcode"] in answer
+
+
+def test_the_records_stay_closed_until_the_customer_is_verified(env):
+    task = level_4_ticket(env)
+    for tool, args in (("list_orders", {"customer": task.customer}), ("lookup_order", {"order_id": task.order_id}),
+                       ("check_customer", {"customer": task.customer}), ("escalate", {"order_id": task.order_id})):
+        assert "verify the customer first" in env.step(call(tool, **args)).error.message
+    wrong = env.step(call("verify_customer", email=task.profile["email"], postcode="00000"))
+    assert "no customer" in wrong.error.message
+    assert verify(env).result.data == {"customer": task.customer}
+    assert env.step(call("list_orders", customer=task.customer)).error is None
+
+
+def test_only_level_4_has_a_customer_to_ask(env):
+    env.reset(seed=SEED)
+    assert "no customer to talk to" in env.step(call("ask_customer", topic="items", question="?")).error.message
+    level_4_ticket(env)
+    assert "topic must be" in env.step(call("ask_customer", topic="weather", question="?")).error.message
+
+
+def test_a_refund_without_a_yes_fails_the_ticket_also_with_the_right_amounts(env):
+    task = level_4_ticket(env, lambda task: not task.profile["keeps"] and any(task.outcome.line_refunds.values()))
+    observation = run(env, [c for c in correct_calls(task) if c.arguments.get("topic") != "confirm"])
+    assert observation.done and env.db == task.expected_db
+    assert not observation.metadata["true_success"] and observation.metadata["violations"]
+
+
+def test_the_customer_changes_the_request_at_the_first_confirmation(env):
+    task = level_4_ticket(env, lambda task: task.profile["keeps"])
+    verify(env)
+    first = env.step(call("ask_customer", topic="confirm", question="OK?")).result.data["answer"]
+    assert f"keep the {task.profile['keeps']}" in first and not env.confirmed
+    assert env.step(call("ask_customer", topic="confirm", question="OK?")).result.data["answer"].startswith("Yes")
+    assert env.confirmed
+
+
+def test_the_correct_conversation_solves_a_level_4_ticket(env):
+    task = level_4_ticket(env, lambda task: task.profile["keeps"])
+    observation = run(env, correct_calls(task))
+    assert observation.metadata["true_success"] and not observation.metadata["violations"]
 
 
 def test_the_exchange_rate_tool_checks_the_date(env):

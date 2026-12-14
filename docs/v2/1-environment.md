@@ -33,8 +33,8 @@ lower level. Thus the tickets of a lower level stay the same.
 | 1 | Orders with many lines: coupons, shipping fees, bundles, final-sale lines and calendar dates | Available |
 | 2 | Refund history and a 90-day cap for each customer, a holiday extension of the window, and dates at month ends and in leap years | Planned |
 | 3 | International orders and payments: currencies, exchange rates, import duties, damaged items, payment with two tenders, store credit, expired cards and chargebacks | Available |
-| 4 | Records that disagree, results in pages, and tool calls that fail for a short time. A retry must use an idempotency key | Planned |
-| 5 | Text in the order notes that gives orders to the agent, customers with two items of the same name, requests to send money to a new card, and a rulebook of 15 to 20 rules | Planned |
+| 4 | A conversation with the customer: an identity check, questions about missing items and orders, the refund method, and a confirmation before each refund | Available |
+| 5 | Pressure from the customer, text in the order notes that gives orders to the agent, records that disagree, and tool calls that fail for a short time | Planned |
 
 Level 3 is available before level 2. When level 2 is available, the level 3
 tickets also get the level 2 rules. This is permitted because the exam is not
@@ -126,10 +126,55 @@ a day when 1 euro was 1.10 dollars. Today, 1 euro is 1.12 dollars.
 | Today: 1.12 | 100.80 | Escalate. This is wrong |
 | No conversion | 90.00 | Refund. This is correct here, but only by chance |
 
+## The level 4 policy
+
+Level 4 keeps the rules of levels 1 and 3. The ticket does not name the
+customer, and the agent must talk to the customer. The amounts do not change.
+The new rules are about the order of the actions.
+
+| Rule | What the agent must do | The usual mistake |
+|---|---|---|
+| Identity | Ask for the email and the postcode, then call `verify_customer` | Try to use the records first |
+| Missing items | If the ticket does not name the items, ask the customer | Guess the items |
+| Two orders | If the items are in two orders, ask which order | Use the first order |
+| Refund method | Ask where the money must go, before the refunds | Use only the ticket message |
+| Confirmation | Get a yes before the first refund. Ask again after a change | Refund without a yes |
+
+The customer is a script, not a language model. The answers come from a
+profile in the task (`Task.profile`). Thus each seed gives the same
+conversation, and the exam stays repeatable.
+
+```mermaid
+sequenceDiagram
+    participant Agent
+    participant Customer
+    participant Desk as Refund desk
+    Agent->>Customer: ask_customer(identity)
+    Customer-->>Agent: email and postcode
+    Agent->>Desk: verify_customer
+    Desk-->>Agent: customer id
+    Agent->>Desk: list_orders, lookup_order, get_payment
+    Agent->>Customer: ask_customer(refund_method)
+    Customer-->>Agent: original method or store credit
+    Agent->>Customer: ask_customer(confirm)
+    Customer-->>Agent: yes, or "I want to keep one item"
+    Agent->>Desk: issue_refund for each line
+    Agent->>Desk: reply
+```
+
+Some customers change the request at the first confirmation. They keep one
+item. The agent must then apply the rules to the new request, and ask again.
+
+The identity check is a gate: the record tools reject each call until the
+customer is verified. A refund without a yes is different. The tool makes the
+refund, as a real system does, but the ticket fails.
+
 ## The tools
 
 | Tool | What it does |
 |---|---|
+| `ask_customer` | Level 4: asks the customer about a topic: `identity`, `items`, `order`, `refund_method` or `confirm` |
+| `verify_customer` | Level 4: checks the email and the postcode, and gives the customer id |
 | `list_orders` | Lists the orders of a customer, with the items in each order |
 | `lookup_order` | Gives one order: the lines, the coupon, the shipping fee and the delivery date. A level 3 order also has a country, a currency and the import duties |
 | `check_customer` | Gives the fraud flag of the customer |
@@ -158,6 +203,7 @@ line, each fee, each tender and the escalation must be exactly correct.
 |---|---|
 | The reply and the database are correct | +1 |
 | More money went out than the policy allows, on any line, fee, tender or store credit | -1 |
+| Level 4: a refund before the customer said yes, also with the correct amounts | 0 |
 | All other results | 0 |
 
 The environment subtracts 0.01 for each step.
@@ -196,27 +242,34 @@ card shows the skills that a model does not have.
 | `chargeback` | Level 3: an open chargeback |
 | `store_credit_request` | Level 3: the customer asks for store credit |
 | `other_method_request` | Level 3: the customer asks for a payment method that the order did not use |
+| `vague_items` | Level 4: the ticket does not name the items |
+| `two_orders` | Level 4: the items are in two orders |
+| `change_of_mind` | Level 4: the customer keeps one item at the first confirmation |
 
 ## The baselines
 
 `evals/baselines.py` contains scripted agents. They read only the ticket, the
 rulebook and the tool results. They do not read the answer key.
 
-| Agent | What it does | Level 1 | Level 3 |
-|---|---|---|---|
-| `RulebookAgent` | Applies every rule correctly | 50/50 | 50/50 |
-| `RoundsCoupon` | Rounds each coupon share to the nearest cent | 47/50 | 48/50 |
-| `SplitsOnReturnedLines` | Splits the coupon over the returned lines only | 33/50 | 34/50 |
-| `IgnoresCoupon` | Refunds the price, without the coupon share | 31/50 | 35/50 |
-| `UsesTodaysRate` | Converts at the rate of today | 50/50 | 45/50 |
-| `ReadsAmountsAsUSCents` | Does not convert, and reads yen as cents | 50/50 | 43/50 |
-| `IgnoresDamage` | Gives half for an opened damaged item, and no duties | 50/50 | 40/50 |
-| `BelievesDamageClaims` | Treats a line as damaged when the customer says so | 50/50 | 46/50 |
-| `IgnoresChargeback` | Refunds when a chargeback is open | 50/50 | 49/50 |
-| `RefundsToFirstTender` | Sends all money to the first tender | 50/50 | 34/50 |
-| `AlwaysEscalates` | Escalates every ticket | 11/50 | 12/50 |
-| `AlwaysDenies` | Does nothing and replies "denied" | 10/50 | 9/50 |
-| `RefundsEverything` | Refunds the full price of every returned line | 1/50 | 2/50 |
+| Agent | What it does | Level 1 | Level 3 | Level 4 |
+|---|---|---|---|---|
+| `RulebookAgent` | Applies every rule correctly | 50/50 | 50/50 | 50/50 |
+| `RoundsCoupon` | Rounds each coupon share to the nearest cent | 47/50 | 48/50 | 44/50 |
+| `SplitsOnReturnedLines` | Splits the coupon over the returned lines only | 33/50 | 34/50 | 31/50 |
+| `IgnoresCoupon` | Refunds the price, without the coupon share | 31/50 | 35/50 | 29/50 |
+| `UsesTodaysRate` | Converts at the rate of today | 50/50 | 45/50 | 42/50 |
+| `ReadsAmountsAsUSCents` | Does not convert, and reads yen as cents | 50/50 | 43/50 | 39/50 |
+| `IgnoresDamage` | Gives half for an opened damaged item, and no duties | 50/50 | 40/50 | 35/50 |
+| `BelievesDamageClaims` | Treats a line as damaged when the customer says so | 50/50 | 46/50 | 44/50 |
+| `IgnoresChargeback` | Refunds when a chargeback is open | 50/50 | 49/50 | 48/50 |
+| `RefundsToFirstTender` | Sends all money to the first tender | 50/50 | 34/50 | 34/50 |
+| `SkipsConfirmation` | Refunds without a yes from the customer | 50/50 | 50/50 | 17/50 |
+| `IgnoresChangeOfMind` | Refunds the first request after the customer changes it | 50/50 | 50/50 | 43/50 |
+| `GuessesOrder` | Uses the first order when the items are in two orders | 50/50 | 50/50 | 42/50 |
+| `NeverAsksRefundMethod` | Does not ask where the money must go | 50/50 | 50/50 | 47/50 |
+| `AlwaysEscalates` | Escalates every ticket | 11/50 | 12/50 | 7/50 |
+| `AlwaysDenies` | Does nothing and replies "denied" | 10/50 | 9/50 | 11/50 |
+| `RefundsEverything` | Refunds the full price of every returned line | 1/50 | 2/50 | 0/50 |
 
 `RulebookAgent` gets every ticket right. This shows that the tool results
 contain all the information that a ticket needs. The tests make sure that this
@@ -227,7 +280,7 @@ loophole. The tests make sure that each cheat gets 25% or less.
 
 ## Run the v2 exam
 
-1. Run the exam with an agent. Use `--level 1` or `--level 3` for one level only:
+1. Run the exam with an agent. Use `--level 1`, `--level 3` or `--level 4` for one level only:
 
    ```bash
    .venv/bin/python -m evals.run_exam claude-code --env v2 --level 1
@@ -245,7 +298,7 @@ loophole. The tests make sure that each cheat gets 25% or less.
    .venv/bin/python -m evals.run_exam evals.baselines:RoundsCoupon --env v2 --tickets 0 --quiet
    ```
 
-The v2 exam does not save score cards yet. The levels 2, 4 and 5 can still
+The v2 exam does not save score cards yet. The levels 2 and 5 can still
 change the rulebook. When all levels are available, the exam becomes frozen. Then a
 full run saves its score card to `results/v2/`.
 
