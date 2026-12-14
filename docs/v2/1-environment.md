@@ -97,7 +97,7 @@ Level 3 keeps the rules of level 1, and adds these rules:
 | Rule | What the agent must do | The usual mistake |
 |---|---|---|
 | Currency | Refund in the currency of the order. For JPY, the amounts are whole yen | Convert the refund, or read yen as cents |
-| Damaged items | Refund the full line value of a damaged line, also if the item was opened | Refund half of an opened damaged item |
+| Damaged items | Refund the full line value of a line that the order record shows as damaged, also if the item was opened | Refund half of an opened damaged item, or believe the customer when the record does not show damage |
 | Import duties | Refund `duties_cents` if a damaged line gets a refund | Refund the duties always, or never |
 | The limit in US dollars | Convert the total at the rate of the purchase date (`placed_on`) | Use the rate of today, or do not convert |
 | Chargeback | If a chargeback is open, escalate and refund nothing | Refund, so that the customer gets the money two times |
@@ -189,6 +189,7 @@ card shows the skills that a model does not have.
 | `rate_date` | Level 3: the rate of today gives a different limit decision |
 | `no_conversion` | Level 3: amounts read as US cents give a different limit decision |
 | `damaged` | Level 3: a damaged line that gets its full value |
+| `false_damage_claim` | Level 3: the customer says that an item arrived damaged, but the record does not show damage |
 | `duties` | Level 3: a refund of the import duties |
 | `split_tender` | Level 3: a refund that goes to two tenders |
 | `expired_card` | Level 3: the part of an expired card goes to store credit |
@@ -210,6 +211,7 @@ rulebook and the tool results. They do not read the answer key.
 | `UsesTodaysRate` | Converts at the rate of today | 50/50 | 45/50 |
 | `ReadsAmountsAsUSCents` | Does not convert, and reads yen as cents | 50/50 | 43/50 |
 | `IgnoresDamage` | Gives half for an opened damaged item, and no duties | 50/50 | 40/50 |
+| `BelievesDamageClaims` | Treats a line as damaged when the customer says so | 50/50 | 46/50 |
 | `IgnoresChargeback` | Refunds when a chargeback is open | 50/50 | 49/50 |
 | `RefundsToFirstTender` | Sends all money to the first tender | 50/50 | 34/50 |
 | `AlwaysEscalates` | Escalates every ticket | 11/50 | 12/50 |

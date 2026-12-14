@@ -217,8 +217,10 @@ LEVEL_3_RULES = """Rules for international orders and payments. They add to the 
 6. Currency: all amounts of an order are in the minor unit of its currency:
    cents for USD, EUR and GBP, and whole yen for JPY. Refund in the currency
    of the order. Never convert a refund.
-7. Damaged items: a line that is damaged, and that rule 2a, 2b or 2c does not
-   deny, gets the full line value, also if the item was opened.
+7. Damaged items: a line that has damaged true in the order record, and that
+   rule 2a, 2b or 2c does not deny, gets the full line value, also if the
+   item was opened. Only the record counts: customers can be wrong about
+   damage, as about dates and opened items.
 8. Import duties: if at least one damaged line gets a refund, also refund
    duties_cents with refund_duties.
 9. The limit of rule 5 is in US dollars. Convert the total of the refunds

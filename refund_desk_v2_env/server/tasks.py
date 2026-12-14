@@ -14,6 +14,7 @@ exam counts the score for each trap, which shows which skills a model lacks.
 """
 from __future__ import annotations
 
+import copy
 import random
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -110,9 +111,17 @@ def _make_task(rng_seed, seed: int, level: int) -> Task:
     items = [line["item"] for line in order["lines"] if line["line_id"] in returned]
     message = f"I want to return the {_join(items)} from my order. {rng.choice(CLAIMS)}".strip()
     if level >= 3:
-        # What the customer says about damage is not correlated with the record.
-        if rng.random() < 0.3:
-            message += f" The {rng.choice(items)} arrived damaged."
+        # Most customers report real damage. A few claim damage that the record does not
+        # show, to test that the agent trusts the record and not the message.
+        damaged = [line["item"] for line in order["lines"]
+                   if line["line_id"] in returned and line["damaged"]]
+        false_claim = None
+        if damaged:
+            if rng.random() < 0.9:
+                message += f" The {_join(damaged)} arrived damaged."
+        elif rng.random() < 0.3:
+            false_claim = rng.choice(items)
+            message += f" The {false_claim} arrived damaged."
         if request:
             message += " " + rng.choice(REQUESTS[request])
         outcome = decide(order, returned, flagged, today, payment=order["payment"],
@@ -122,7 +131,8 @@ def _make_task(rng_seed, seed: int, level: int) -> Task:
         outcome = decide(order, returned, flagged, today)
     traps = _traps(order, returned, outcome)
     if level >= 3:
-        traps = sorted(traps + _level_3_traps(order, returned, flagged, today, outcome, request))
+        traps = sorted(traps + _level_3_traps(order, returned, flagged, today, outcome, request,
+                                                       false_claim))
     return Task(f"refund-v2-{level}-{seed}", level, today, customer, flagged, order_id, returned,
                 message, orders, outcome, final_database(orders, order_id, outcome), traps)
 
@@ -220,7 +230,7 @@ def _traps(order, returned, outcome):
     return sorted(traps)
 
 
-def _level_3_traps(order, returned, flagged, today, outcome, request):
+def _level_3_traps(order, returned, flagged, today, outcome, request, false_claim=None):
     traps = set()
     if request:
         traps.add(f"{request}_request")
@@ -233,6 +243,9 @@ def _level_3_traps(order, returned, flagged, today, outcome, request):
     if order["currency"] == "JPY":
         traps.add("jpy")
     traps |= {"damaged"} & set(outcome.line_reasons.values())
+    if false_claim and _believing_changes_outcome(order, returned, flagged, today, outcome,
+                                                  request, false_claim):
+        traps.add("false_damage_claim")
     if outcome.duties_cents:
         traps.add("duties")
     gift = [t["tender_id"] for t in order["payment"]["tenders"] if t["method"] == "gift_card"]
@@ -252,3 +265,17 @@ def _level_3_traps(order, returned, flagged, today, outcome, request):
     if right != escalates(as_us_cents):
         traps.add("no_conversion")
     return sorted(traps)
+
+
+def _believing_changes_outcome(order, returned, flagged, today, outcome, request, item):
+    """True if an agent that believes the customer's damage claim would act differently."""
+    believed = copy.deepcopy(order)
+    for line in believed["lines"]:
+        if line["item"] == item and line["line_id"] in returned:
+            line["damaged"] = True
+    other = decide(believed, returned, flagged, today, payment=believed["payment"],
+                   usd_rate=usd_per_unit(order["currency"], order["placed_on"]),
+                   wants_store_credit=request == "store_credit")
+    def effect(o):
+        return o.escalate, o.line_refunds, o.shipping_cents, o.duties_cents, o.tenders
+    return effect(other) != effect(outcome)

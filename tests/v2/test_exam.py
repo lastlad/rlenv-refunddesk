@@ -1,9 +1,9 @@
 """The v2 exam: it can be solved from the tool results alone, and cheats score low."""
 import pytest
 
-from evals.baselines import (AlwaysDenies, AlwaysEscalates, IgnoresChargeback, IgnoresCoupon, IgnoresDamage,
-                             ReadsAmountsAsUSCents, RefundsEverything, RefundsToFirstTender, RulebookAgent,
-                             SplitsOnReturnedLines, UsesTodaysRate)
+from evals.baselines import (AlwaysDenies, AlwaysEscalates, BelievesDamageClaims, IgnoresChargeback,
+                             IgnoresCoupon, IgnoresDamage, ReadsAmountsAsUSCents, RefundsEverything,
+                             RefundsToFirstTender, RulebookAgent, SplitsOnReturnedLines, UsesTodaysRate)
 from evals.exam import run_exam
 from evals.exams import EXAMS
 from evals.exams.v2 import SEED_START, TICKETS_PER_LEVEL
@@ -62,7 +62,7 @@ def test_a_coupon_mistake_fails_many_tickets(server_url_v2, mistake):
 
 
 @pytest.mark.parametrize("mistake", [UsesTodaysRate, ReadsAmountsAsUSCents, IgnoresDamage,
-                                     IgnoresChargeback, RefundsToFirstTender])
+                                     BelievesDamageClaims, IgnoresChargeback, RefundsToFirstTender])
 def test_each_level_3_rule_decides_some_tickets(server_url_v2, mistake):
     """Each level 3 rule matters: an agent without it fails tickets of level 3, and none of level 1."""
     assert exam(mistake(), server_url_v2, 3)["right"] < TICKETS

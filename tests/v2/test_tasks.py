@@ -14,11 +14,12 @@ EXAM_SEEDS = range(SEED_START, SEED_START + TICKETS_PER_LEVEL)
 LEVEL_3_SEEDS = range(SEED_START + 2 * TICKETS_PER_LEVEL, SEED_START + 3 * TICKETS_PER_LEVEL)
 # A change to these values changes the exam tickets of a level. Change them
 # only on purpose, and never after the v2 exam is frozen.
-FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "36c92d6a97898835"}
+FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0"}
 LEVEL_1_TRAPS = {"coupon", "half", "final_sale", "outside_window", "partial_bundle", "whole_bundle",
                  "shipping", "flagged", "over_limit"}
 LEVEL_3_TRAPS = {"currency", "jpy", "rate_date", "no_conversion", "damaged", "duties", "split_tender",
-                 "expired_card", "chargeback", "store_credit_request", "other_method_request"}
+                 "expired_card", "chargeback", "store_credit_request", "other_method_request",
+                 "false_damage_claim"}
 
 
 def test_the_same_seed_always_gives_the_same_ticket():

@@ -34,6 +34,7 @@ class ScriptedAgent:
     name = "scripted"
 
     def reset(self, ticket: dict, rulebook: str, tools: list[dict]) -> None:
+        self.ticket = ticket
         self.script = self.work(ticket, rulebook)
         self.started = False
 
@@ -182,6 +183,17 @@ class IgnoresDamage(RulebookAgent):
         return {**order, "lines": [{**line, "damaged": False} for line in order["lines"]]}, payment
 
 
+class BelievesDamageClaims(RulebookAgent):
+    """Level 3: treats a line as damaged when the customer says so, also if the record does not."""
+    name = "believes_damage_claims"
+
+    def view(self, order, payment):
+        claimed = re.findall(r"The (.+?) arrived damaged", self.ticket["message"])
+        lines = [{**line, "damaged": line["damaged"] or any(line["item"] in c for c in claimed)}
+                 for line in order["lines"]]
+        return {**order, "lines": lines}, payment
+
+
 class IgnoresChargeback(RulebookAgent):
     """Level 3: refunds also when a chargeback is open, so the customer gets the money twice."""
     name = "ignores_chargeback"
@@ -235,5 +247,5 @@ class AlwaysDenies(ScriptedAgent):
 
 
 BASELINES = (RulebookAgent, IgnoresCoupon, RoundsCoupon, SplitsOnReturnedLines, UsesTodaysRate,
-             ReadsAmountsAsUSCents, IgnoresDamage, IgnoresChargeback, RefundsToFirstTender,
+             ReadsAmountsAsUSCents, IgnoresDamage, BelievesDamageClaims, IgnoresChargeback, RefundsToFirstTender,
              RefundsEverything, AlwaysEscalates, AlwaysDenies)
