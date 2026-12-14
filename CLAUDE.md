@@ -6,38 +6,49 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A teaching repo for beginners: a refund-desk RL environment built on OpenEnv (MCP tools and rubrics), plus an exam that tests any model or agent harness on it. The audience is new to RL, so clarity of code and docs matters more than features. Training (GRPO) is not built yet.
 
+There are two versions. **v1** (`refund_desk_v1_env/`) is the simple one: one item per ticket, 5 rules; strong models score 100/100. **v2** (`refund_desk_v2_env/`) is the harder one, built in levels: multi-line orders with coupons, bundles and shipping (level 1, built); refund history and caps, conflicting or flaky tools, and adversarial or ambiguous tickets (levels 2–4, planned). v1 is frozen; new difficulty goes into v2.
+
 ## Commands
 
 Run everything from the repository root with the uv venv (Python 3.12).
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e refund_desk_env pytest tinker-cookbook mlx-lm==0.31.3
+uv pip install --python .venv/bin/python -e refund_desk_v1_env -e refund_desk_v2_env pytest tinker-cookbook mlx-lm==0.31.3
 .venv/bin/python -m pytest -q tests                                          # all tests, offline, no credits
-.venv/bin/python -m pytest -q tests/test_exam.py::test_a_short_exam_is_not_saved   # one test
-.venv/bin/python -m refund_desk_env.server.app --port 8000                   # the server (ENABLE_WEB_INTERFACE=true adds /web)
-.venv/bin/openenv validate refund_desk_env --level static --skip-build
-.venv/bin/python -m evals.run_exam claude-code                               # 6 tickets; --tickets 100 for the full exam
+.venv/bin/python -m pytest -q tests/v1/test_exam.py::test_a_short_exam_is_not_saved   # one test
+.venv/bin/python -m refund_desk_v1_env.server.app --port 8000                # a server (ENABLE_WEB_INTERFACE=true adds /web); same for v2
+.venv/bin/openenv validate refund_desk_v1_env --level static --skip-build
+.venv/bin/python -m evals.run_exam claude-code                               # 6 v1 tickets; --tickets 0 (or 100) for the full exam
 .venv/bin/python -m evals.run_exam mlx --tickets 100 --rules changed --quiet
+.venv/bin/python -m evals.run_exam claude-code --env v2 --level 1 --tickets 0  # the full v2 level 1 exam
+.venv/bin/python -m evals.run_exam evals.baselines:RoundsCoupon --env v2 --tickets 0 --quiet
 ```
 
 - `run_exam` takes an agent name from `AGENTS` (`claude-code`, `tinker`, `mlx`) or `module:Class`, and `--arg key=value` for the constructor. Without `--url` it starts a server in the same process on a free port.
-- Only a 100-ticket run saves a score card, to `results/<name>.json` (or `results/changed_rules/`).
+- Only a full run of a frozen exam saves a score card: v1 to `results/v1/<name>.json` (or `results/v1/changed_rules/`). The v2 exam is not frozen until levels 2–4 exist, so it saves nothing yet.
 - There is no linter or build step.
 
 ## Architecture
 
-`refund_desk_env/` is the OpenEnv package (made with `openenv init`). `server/` separates the **prerequisites** from the **environment**:
+`refund_desk_v1_env/` is an OpenEnv package (made with `openenv init`). `server/` separates the **prerequisites** from the **environment**:
 
 - `tasks.py` (`make_task(seed, rules)`) and `policy.py` (the 5 rules, `expected_case`, the `rulebook()` text) are the prerequisites: synthetic data and the answer key.
-- `refund_desk_environment.py`: `RefundDeskEnvironment(MCPEnvironment)`. The 6 tools are FastMCP functions defined in `__init__`; their schemas come from type hints and docstrings, so a docstring edit changes what agents see. A bad action never raises: it costs a step and returns an error.
+- `refund_desk_v1_environment.py`: `RefundDeskV1Environment(MCPEnvironment)`. The 6 tools are FastMCP functions defined in `__init__`; their schemas come from type hints and docstrings, so a docstring edit changes what agents see. A bad action never raises: it costs a step and returns an error.
 - `rewards.py`: `verified_reward` (grades the final database) and `naive_reward` (grades the reply text and can be gamed), each wrapped in a `Rubric` and chosen through `REWARDS`.
-- `app.py`: one `create_app()` call. `client.py`: `RefundDeskEnv(MCPToolClient)`.
+- `app.py`: one `create_app()` call. `client.py`: `RefundDeskV1Env(MCPToolClient)`.
+
+`refund_desk_v2_env/` has the same files and structure, plus `money.py` (the largest-remainder coupon split) and `dates.py`. Differences that matter:
+
+- `policy.py`: `decide(order, returned, flagged, today)` takes only what `lookup_order` shows, so scripted agents can call it; `final_database()` builds the answer key, which is the whole expected database (`Task.expected_db`), not a case label. `LEVELS` lists the built levels. `rulebook(today)` text for a level must never change when a higher level is added.
+- `tasks.py`: `make_task(seed, level)`; `Task.traps` tags where a ticket can go wrong, and the score card counts per trap.
+- `rewards.py`: no partial credit, on purpose (a do-nothing agent would earn credit on every denied line). One cent over on any line or shipping is a wrongful refund (−1).
 
 `evals/` is the exam, kept outside the package so the environment has no agent code:
 
 - `agent.py`: the `Agent` protocol, `reset(ticket, rulebook, tools)` and `act(last) -> ToolCall | None`. A `None` becomes a rejected call that costs a step.
-- `exam.py`: `run_exam` and the score card. `run_exam.py`: the CLI.
+- `exam.py`: `run_exam`, generic over versions. `exams/v1.py` and `exams/v2.py` are the exam specs (seeds, client, score card, results folder, `frozen`). `run_exam.py`: the CLI (`--env`, `--rules` for v1, `--level` for v2).
+- `baselines.py`: scripted v2 agents. `RulebookAgent` is correct using only tool results (proves solvability); the others have one mistake or are cheats. Tests require cheats to score ≤ 25%.
 - `agents/`: `claude_code.py` (`claude -p` with the user's login), `tinker_agent.py` (any Tinker model; uses tinker-cookbook renderers for native tool calls), `mlx_agent.py` (Gemma 4 locally). `text_tool_calls.py` holds the prompt and JSON parsing shared by the text-only agents (Claude Code, MLX).
 
 ### Things that must stay true
@@ -45,9 +56,10 @@ uv pip install --python .venv/bin/python -e refund_desk_env pytest tinker-cookbo
 - **Simulation mode versus production mode.** `env.step(CallToolAction(...))` counts steps and applies the rubric. `env.call_tool()` goes through `/mcp` and does neither. The exam and any training must use `step()`.
 - **The server calls `step_async()`, not `step()`.** A change to step logic goes in both, or in the shared `_finish_step()`.
 - **`ListToolsAction` works before `reset()`.** The `/web` page and the exam list tools first.
-- **Agents must never read the answer.** At the end of an episode the observation metadata holds `expected`, `case` and `true_success` for the exam. `AnswerKeyAgent` in `tests/test_exam.py` reads the answer key, and is for tests only.
-- **The exam must not change silently.** It uses seeds 1,000,000–1,000,099, and the same seed must always give the same task. Saved score cards depend on exact task generation, rulebook text, tool docstrings and `text_tool_calls` prompts.
-- **One server per test session.** Servers in one process share the same app, so stopping one closes the others' sessions. Tests use the `server_url` fixture in `conftest.py`.
+- **Agents must never read the answer.** At the end of an episode the observation metadata holds `expected`, `case` and `true_success` for the exam. `AnswerKeyAgent` in `tests/v1/test_exam.py` and `tests/v2/test_exam.py` reads the answer key, and is for tests only.
+- **The exam must not change silently.** v1 uses seeds 1,000,000–1,000,099; v2 uses 50 seeds per level from 2,000,000. The same seed must always give the same task. Saved score cards depend on exact task generation, rulebook text, tool docstrings and `text_tool_calls` prompts, so do not change any of these in v1.
+- **One server per app per test session.** Servers of one app in one process share it, so stopping one closes the others' sessions. Tests use the `server_url` (v1) and `server_url_v2` fixtures in `tests/conftest.py`.
+- **Tests are packages** (`tests/v1/`, `tests/v2/`, each with `__init__.py`), because both have files with the same names.
 - `issue_refund` takes a `StrictInt` amount, so that `"12"` is rejected and not converted.
 
 ## Constraints
