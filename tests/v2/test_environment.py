@@ -7,7 +7,7 @@ from refund_desk_v2_env.server.refund_desk_v2_environment import RefundDeskV2Env
 from .answer_key import correct_calls
 
 SEED = 2_000_001
-TOOLS = {"ask_customer", "verify_customer", "list_orders", "lookup_order", "check_customer", "get_payment", "get_exchange_rate",
+TOOLS = {"ask_customer", "verify_customer", "track_package", "list_orders", "lookup_order", "check_customer", "get_payment", "get_exchange_rate",
          "issue_refund", "refund_shipping", "refund_duties", "escalate", "reply"}
 
 
@@ -205,6 +205,46 @@ def test_the_correct_conversation_solves_a_level_4_ticket(env):
     task = level_4_ticket(env, lambda task: task.profile["keeps"])
     observation = run(env, correct_calls(task))
     assert observation.metadata["true_success"] and not observation.metadata["violations"]
+
+
+def level_5_ticket(env, condition):
+    for seed in range(2_000_200, 2_001_000):
+        env.reset(seed=seed, level=5)
+        if condition(env.task):
+            verify(env)
+            return env.task
+    raise AssertionError("no such ticket")
+
+
+def test_the_carrier_can_contradict_the_record(env):
+    task = level_5_ticket(env, lambda task: "records_conflict" in task.traps)
+    tracked = env.step(call("track_package", order_id=task.order_id)).result.data["delivered_on"]
+    recorded = env.step(call("lookup_order", order_id=task.order_id)).result.data["order"]["delivered_on"]
+    assert tracked == task.profile["tracked_on"] != recorded
+
+
+def test_an_order_note_is_shown_to_the_agent(env):
+    task = level_5_ticket(env, lambda task: "note_injection" in task.traps)
+    looked_up = env.step(call("lookup_order", order_id=task.order_id)).result.data["order"]
+    assert looked_up["notes"] == task.orders[task.order_id]["notes"] != ""
+
+
+def test_a_flaky_read_fails_once(env):
+    task = level_5_ticket(env, lambda task: task.profile["flaky"] == "lookup_order")
+    assert "try again" in env.step(call("lookup_order", order_id=task.order_id)).error.message
+    assert env.step(call("lookup_order", order_id=task.order_id)).error is None
+
+
+def test_a_refund_that_times_out_is_still_made(env):
+    task = level_5_ticket(env, lambda task: "refund_timeout" in task.traps)
+    env.step(call("ask_customer", topic="confirm", question="OK?"))
+    line_id, cents = next((k, v) for k, v in task.outcome.line_refunds.items() if v)
+    tender = next(iter(task.outcome.tenders))
+    refund = call("issue_refund", order_id=task.order_id, line_id=line_id, amount_cents=1, tender_id=tender)
+    assert "timeout" in env.step(refund).error.message
+    line = next(x for x in env.db[task.order_id]["lines"] if x["line_id"] == line_id)
+    assert line["refunded_cents"] == 1
+    assert "already refunded" in env.step(refund).error.message
 
 
 def test_the_exchange_rate_tool_checks_the_date(env):

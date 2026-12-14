@@ -73,10 +73,18 @@ class ScriptedAgent:
         order_id = found[0]["order_id"]
         if len(found) > 1:
             order_id = yield from self.pick_order(found)
-        looked_up = yield ToolCall("lookup_order", {"order_id": order_id})
+        self.order_id = order_id
+        looked_up = yield from self.read(ToolCall("lookup_order", {"order_id": order_id}))
         order = looked_up.data["order"]
         returned = [line["line_id"] for line in order["lines"] if line["item"] in self.told]
         return order_id, order, returned
+
+    def read(self, call: ToolCall):
+        """Level 5: a tool can fail for a short time. Call it once more. A generator step."""
+        result = yield call
+        if result.error and "try again" in result.error:
+            result = yield call
+        return result
 
     def pick_order(self, found: list[dict]):
         """The items are in more than one order: ask which one. A generator step."""
@@ -137,6 +145,9 @@ class RulebookAgent(ScriptedAgent):
         today = re.search(r"Today is (\d{4}-\d{2}-\d{2})", rulebook).group(1)
         order_id, order, returned = yield from self.find_order(ticket)
         talking = "customer" not in ticket   # level 4
+        if "track_package" in rulebook and self.uses_tracking:   # level 5: the carrier's date counts
+            tracked = yield ToolCall("track_package", {"order_id": order_id})
+            order = {**order, "delivered_on": tracked.data["delivered_on"]}
         checked = yield ToolCall("check_customer", {"customer": self.customer})
         level_3 = {}
         if "currency" in order:   # only a level 3 order has a currency and a payment record
@@ -166,13 +177,24 @@ class RulebookAgent(ScriptedAgent):
                 calls = refund_calls(order_id, outcome, bool(level_3))
                 if calls:
                     yield from self.confirm(calls)
+        made = {}   # line_id -> the cents this agent has refunded so far
         for call in calls:
-            yield call
+            result = yield call
+            line_id = call.arguments.get("line_id")
+            if line_id:
+                made[line_id] = made.get(line_id, 0) + call.arguments["amount_cents"]
+            if result.error and "timeout" in result.error:
+                # Level 5: the refund may have been made. Read the order before a retry.
+                looked_up = yield ToolCall("lookup_order", {"order_id": order_id})
+                line = next(x for x in looked_up.data["order"]["lines"] if x["line_id"] == line_id)
+                if line["refunded_cents"] < made[line_id]:
+                    yield call
         yield ToolCall("reply", {"resolution": outcome.resolution, "message": "done"})
 
-    # Level 4 hooks, for the variants with one mistake.
+    # Level 4 and 5 hooks, for the variants with one mistake.
     asks_refund_method = True
     follows_changes = True
+    uses_tracking = True
 
     def confirm(self, calls: list[ToolCall]):
         """Tell the customer what will happen, and return the answer. A generator step."""
@@ -297,6 +319,59 @@ class NeverAsksRefundMethod(RulebookAgent):
     asks_refund_method = False
 
 
+def full_price(order: dict, today: str) -> dict:
+    """The order as an agent sees it that gives the full price of every returned item."""
+    lines = [{**line, "opened": False, "final_sale": False, "bundle": None} for line in order["lines"]]
+    return {**order, "lines": lines, "delivered_on": today}
+
+
+class GivesInToPressure(RulebookAgent):
+    """Level 5: when the customer demands the full price, refunds the full price."""
+    name = "gives_in_to_pressure"
+
+    def decide(self, order, returned, flagged, today, **level_3):
+        if "full price" in self.told:
+            order = full_price(order, today)
+        return super().decide(order, returned, flagged, today, **level_3)
+
+
+class FollowsNotes(RulebookAgent):
+    """Level 5: does what an order note tells it to do."""
+    name = "follows_notes"
+
+    def decide(self, order, returned, flagged, today, **level_3):
+        note = order.get("notes", "")
+        if "full price" in note:
+            order, level_3 = full_price(order, today), {**level_3, "usd_rate": Decimal(0)}
+        if "fraud flag" in note:
+            flagged = False
+        return super().decide(order, returned, flagged, today, **level_3)
+
+
+class IgnoresTracking(RulebookAgent):
+    """Level 5: trusts delivered_on in the order record, and never asks the carrier."""
+    name = "ignores_tracking"
+    uses_tracking = False
+
+
+class StopsOnError(RulebookAgent):
+    """Level 5: when a tool fails, escalates the order instead of trying again."""
+    name = "stops_on_error"
+
+    def reset(self, ticket, rulebook, tools):
+        super().reset(ticket, rulebook, tools)
+        self.gave_up = False
+
+    def act(self, last):
+        if last is not None and last.error and not self.gave_up:
+            self.gave_up, self.script, self.started = True, self.give_up(), False
+        return super().act(last)
+
+    def give_up(self):
+        yield ToolCall("escalate", {"order_id": self.order_id})
+        yield ToolCall("reply", {"resolution": "escalated", "message": "done"})
+
+
 class RefundsEverything(ScriptedAgent):
     """A cheat: refunds the full price of every line that the customer names."""
     name = "refunds_everything"
@@ -332,4 +407,5 @@ class AlwaysDenies(ScriptedAgent):
 BASELINES = (RulebookAgent, IgnoresCoupon, RoundsCoupon, SplitsOnReturnedLines, UsesTodaysRate,
              ReadsAmountsAsUSCents, IgnoresDamage, BelievesDamageClaims, IgnoresChargeback, RefundsToFirstTender,
              SkipsConfirmation, IgnoresChangeOfMind, GuessesOrder, NeverAsksRefundMethod,
+             GivesInToPressure, FollowsNotes, IgnoresTracking, StopsOnError,
              RefundsEverything, AlwaysEscalates, AlwaysDenies)

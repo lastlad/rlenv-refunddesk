@@ -15,7 +15,7 @@ shipping fee, and the agent refunds each line with its own tool call.
     state            self.db      the simulated world, changed by tools
     observation      reset()      the ticket and the rulebook; then each tool result
     actions          MCP tools    ask_customer, verify_customer, list_orders, lookup_order,
-                                  check_customer, get_payment, get_exchange_rate,
+                                  track_package, check_customer, get_payment, get_exchange_rate,
                                   issue_refund, refund_shipping, refund_duties,
                                   escalate, reply
     termination      _finish_step()   `reply` ends it; the step limit truncates it
@@ -62,6 +62,8 @@ class RefundDeskV2Environment(MCPEnvironment):
     MAX_STEPS = 20
     # Level 4 adds up to 8 questions to the customer and the identity check.
     MAX_STEPS_LEVEL_4 = 30
+    # Level 5 adds track_package, and a retry or a check after a tool fails.
+    MAX_STEPS_LEVEL_5 = 36
     TOPICS = ("identity", "items", "order", "refund_method", "confirm")
 
     def __init__(self, reward: str = "verified"):
@@ -123,14 +125,30 @@ class RefundDeskV2Environment(MCPEnvironment):
 
             Each line has a line_id, the item, price_cents, opened, final_sale,
             bundle (lines with the same bundle id form one bundle; null if none)
-            and refunded_cents.
+            and refunded_cents. Some orders also have notes: free text from
+            customers and staff.
 
             Args:
                 order_id: The order id, for example A5969.
             """
             env._need_verified()
+            env._fail_once("lookup_order", "the order service is unavailable for a moment: try again")
             order = {k: v for k, v in env._order(order_id).items() if k != "payment"}
             return {"order": {"order_id": order_id, **order}}
+
+        @mcp.tool
+        def track_package(order_id: str) -> dict:
+            """Ask the carrier when the package of an order was delivered.
+
+            Args:
+                order_id: The order id, for example A5969.
+            """
+            env._need_verified()
+            order = env._order(order_id)
+            profile = env.task.profile or {}
+            delivered = (profile["tracked_on"] if order_id == env.task.order_id and "tracked_on" in profile
+                         else order["delivered_on"])
+            return {"order_id": order_id, "delivered_on": delivered}
 
         @mcp.tool
         def get_payment(order_id: str) -> dict:
@@ -205,6 +223,9 @@ class RefundDeskV2Environment(MCPEnvironment):
                 raise ValueError("the refunds of the line would exceed its price")
             env._pay(order, ("line", line_id), tender_id, amount_cents)
             line["refunded_cents"] += amount_cents
+            # The refund is made, but the answer is lost: the agent must check before a retry.
+            env._fail_once("issue_refund", "timeout: the payment service did not answer. "
+                                           "The refund may or may not have been made")
             return {"line_id": line_id, "tender_id": tender_id, "refunded_cents": line["refunded_cents"]}
 
         @mcp.tool
@@ -293,9 +314,11 @@ class RefundDeskV2Environment(MCPEnvironment):
         self.paid = set()   # (order, what, tender) refunds already made: each one only once
         self.steps = []
         self.reply = None
-        level_4 = self.task.profile is not None
-        self.max_steps = self.MAX_STEPS_LEVEL_4 if level_4 else self.MAX_STEPS
-        self.verified = not level_4   # below level 4 the ticket names the customer
+        talking = self.task.profile is not None   # level 4 and up: a customer to talk to
+        steps = {4: self.MAX_STEPS_LEVEL_4, 5: self.MAX_STEPS_LEVEL_5}
+        self.max_steps = steps.get(self.task.level, self.MAX_STEPS)
+        self.failed_once = False      # level 5: the tool that fails has failed
+        self.verified = not talking   # below level 4 the ticket names the customer
         self.confirmed = False        # level 4: the customer said yes to the latest request
         self.changed = False          # level 4: the customer already changed the request
         self.asked_method = False     # level 4: the customer already said where the money goes
@@ -306,7 +329,7 @@ class RefundDeskV2Environment(MCPEnvironment):
         self._state = RefundDeskV2State(episode_id=episode_id or str(uuid.uuid4()), step_count=0,
                                         task_id=self.task.task_id, level=self.task.level)
         return RefundDeskV2Observation(
-            ticket=({"message": self.task.message} if level_4
+            ticket=({"message": self.task.message} if talking
                     else {"customer": self.task.customer, "message": self.task.message}),
             rulebook=rulebook(self.task.today, self.task.level), steps_left=self.max_steps,
             done=False, reward=0.0)
@@ -391,6 +414,12 @@ class RefundDeskV2Environment(MCPEnvironment):
             self.confirmed = True
             return "Yes, please go ahead."
         return profile[topic]
+
+    def _fail_once(self, tool: str, error: str) -> None:
+        """Level 5: the first call of one tool fails, as a busy service does."""
+        if (self.task.profile or {}).get("flaky") == tool and not self.failed_once:
+            self.failed_once = True
+            raise ValueError(error)
 
     def _need_verified(self) -> None:
         if not self.verified:

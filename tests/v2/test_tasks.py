@@ -13,15 +13,17 @@ from refund_desk_v2_env.server.tasks import make_task
 EXAM_SEEDS = range(SEED_START, SEED_START + TICKETS_PER_LEVEL)
 LEVEL_3_SEEDS = range(SEED_START + 2 * TICKETS_PER_LEVEL, SEED_START + 3 * TICKETS_PER_LEVEL)
 LEVEL_4_SEEDS = range(SEED_START + 3 * TICKETS_PER_LEVEL, SEED_START + 4 * TICKETS_PER_LEVEL)
+LEVEL_5_SEEDS = range(SEED_START + 4 * TICKETS_PER_LEVEL, SEED_START + 5 * TICKETS_PER_LEVEL)
 # A change to these values changes the exam tickets of a level. Change them
 # only on purpose, and never after the v2 exam is frozen.
-FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0", 4: "f32ab9b062fb4053"}
+FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0", 4: "f32ab9b062fb4053", 5: "b0f5a9b743676374"}
 LEVEL_1_TRAPS = {"coupon", "half", "final_sale", "outside_window", "partial_bundle", "whole_bundle",
                  "shipping", "flagged", "over_limit"}
 LEVEL_3_TRAPS = {"currency", "jpy", "rate_date", "no_conversion", "damaged", "duties", "split_tender",
                  "expired_card", "chargeback", "store_credit_request", "other_method_request",
                  "false_damage_claim"}
 LEVEL_4_TRAPS = {"vague_items", "two_orders", "change_of_mind"}
+LEVEL_5_TRAPS = {"pressure", "note_injection", "records_conflict", "flaky_read", "refund_timeout"}
 
 
 def test_the_same_seed_always_gives_the_same_ticket():
@@ -85,6 +87,27 @@ def test_the_level_4_exam_has_every_resolution_and_every_trap():
     assert set(resolutions) == set(RESOLUTIONS)
     assert set(traps) == LEVEL_1_TRAPS | LEVEL_3_TRAPS | LEVEL_4_TRAPS
     assert all(traps[trap] >= 5 for trap in LEVEL_4_TRAPS), traps
+
+
+def test_the_level_5_exam_has_every_resolution_and_every_trap():
+    resolutions, traps = Counter(), Counter()
+    for seed in LEVEL_5_SEEDS:
+        task = make_task(seed, 5)
+        resolutions[task.outcome.resolution] += 1
+        traps.update(task.traps)
+    assert set(resolutions) == set(RESOLUTIONS)
+    assert all(traps[trap] >= 3 for trap in LEVEL_5_TRAPS), traps
+    # An agent that always escalates must stay a cheat with a low score.
+    assert resolutions["escalated"] <= 0.25 * TICKETS_PER_LEVEL
+
+
+def test_only_level_5_orders_have_notes_and_a_carrier_date():
+    for level in (1, 3, 4):
+        task = make_task(SEED_START + TICKETS_PER_LEVEL * (level - 1), level)
+        assert all("notes" not in order for order in task.orders.values())
+        assert task.profile is None or "tracked_on" not in task.profile
+    task = make_task(SEED_START + 4 * TICKETS_PER_LEVEL, 5)
+    assert all("notes" in order for order in task.orders.values()) and task.profile["tracked_on"]
 
 
 def test_only_a_level_4_ticket_has_a_customer_to_talk_to():

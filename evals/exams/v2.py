@@ -2,7 +2,7 @@
 
 Level L uses the seeds 2,000,000 + 50 * (L - 1) to 2,000,000 + 50 * L - 1.
 
-The exam is not frozen yet: the levels 2 and 5 are not built, and their
+The exam is not frozen yet: level 2 is not built, and its
 rules can still change the rulebook. Until it is frozen, the exam does not
 save score cards.
 """
