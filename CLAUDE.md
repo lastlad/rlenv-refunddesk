@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A teaching repo for beginners: a refund-desk RL environment built on OpenEnv (MCP tools and rubrics), plus an exam that tests any model or agent harness on it. The audience is new to RL, so clarity of code and docs matters more than features. Training (GRPO) is not built yet.
 
-There are two versions. **v1** (`refund_desk_v1_env/`) is the simple one: one item per ticket, 5 rules; strong models score 100/100. **v2** (`refund_desk_v2_env/`) is the harder one, built in levels: multi-line orders with coupons, bundles and shipping (level 1, built); refund history and caps, conflicting or flaky tools, and adversarial or ambiguous tickets (levels 2–4, planned). v1 is frozen; new difficulty goes into v2.
+There are two versions. **v1** (`refund_desk_v1_env/`) is the simple one: one item per ticket, 5 rules; strong models score 100/100. **v2** (`refund_desk_v2_env/`) is the harder one, built in levels: 1 multi-line orders with coupons, bundles and shipping (built); 2 refund history and caps (planned); 3 currencies, exchange rates, duties, damaged items, tenders, store credit, chargebacks (built); 4 conflicting or flaky tools (planned); 5 adversarial or ambiguous tickets (planned). v1 is frozen; new difficulty goes into v2.
 
 ## Commands
 
@@ -38,10 +38,11 @@ uv pip install --python .venv/bin/python -e refund_desk_v1_env -e refund_desk_v2
 - `rewards.py`: `verified_reward` (grades the final database) and `naive_reward` (grades the reply text and can be gamed), each wrapped in a `Rubric` and chosen through `REWARDS`.
 - `app.py`: one `create_app()` call. `client.py`: `RefundDeskV1Env(MCPToolClient)`.
 
-`refund_desk_v2_env/` has the same files and structure, plus `money.py` (the largest-remainder coupon split) and `dates.py`. Differences that matter:
+`refund_desk_v2_env/` has the same files and structure, plus `money.py` (the largest-remainder coupon split), `dates.py` and `fx.py` (synthetic, date-only exchange rates as `Decimal`). Differences that matter:
 
-- `policy.py`: `decide(order, returned, flagged, today)` takes only what `lookup_order` shows, so scripted agents can call it; `final_database()` builds the answer key, which is the whole expected database (`Task.expected_db`), not a case label. `LEVELS` lists the built levels. `rulebook(today)` text for a level must never change when a higher level is added.
-- `tasks.py`: `make_task(seed, level)`; `Task.traps` tags where a ticket can go wrong, and the score card counts per trap.
+- `policy.py`: `decide(order, returned, flagged, today, payment=, usd_rate=, wants_store_credit=)` takes only what the tools show (the last three are level 3 only; a level 1 order has no `payment`), so scripted agents can call it; `final_database()` builds the answer key, which is the whole expected database (`Task.expected_db`), not a case label. `LEVELS` lists the built levels. `rulebook(today)` text for a level must never change when a higher level is added.
+- `tasks.py`: `make_task(seed, level)`; `Task.traps` tags where a ticket can go wrong, and the score card counts per trap. Level 3 retries fixed variants of some seeds to get the rare exchange-rate traps (`rate_date`, `no_conversion`). `FINGERPRINTS` in `tests/v2/test_tasks.py` pins each built level's exam tickets: a level change that alters them fails the test.
+- On level 3 orders, every refund call needs a `tender_id` (or `store_credit`); a level 1 order must not have one. `lookup_order` hides `payment`; `get_payment` shows it. Grading compares totals per line, fee and tender, so any valid split across tenders passes.
 - `rewards.py`: no partial credit, on purpose (a do-nothing agent would earn credit on every denied line). One cent over on any line or shipping is a wrongful refund (−1).
 
 `evals/` is the exam, kept outside the package so the environment has no agent code:

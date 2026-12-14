@@ -4,6 +4,11 @@ One seed and one level give one ticket, always the same. Level 1 makes
 orders with 2 to 5 lines, coupons, shipping fees, bundles and final-sale
 lines. The customer returns some or all of the lines of one order.
 
+Level 3 starts from the same order and adds a country and a currency, import
+duties, damaged lines, and a payment: one or two tenders, an expired card or
+an open chargeback. The customer can also ask for store credit, or ask for
+the money on a payment method that the order did not use.
+
 `traps` lists the parts of a ticket where an agent can make a mistake. The
 exam counts the score for each trap, which shows which skills a model lacks.
 """
@@ -12,9 +17,11 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 
 from .dates import days_before
-from .policy import LEVELS, Outcome, decide, final_database
+from .fx import COUNTRY_CURRENCY, NO_MINOR_UNIT, usd_per_unit
+from .policy import LEVELS, STORE_CREDIT, Outcome, decide, final_database
 
 ITEMS = (
     "headphones", "kettle", "backpack", "desk lamp", "keyboard", "phone case", "water bottle",
@@ -30,6 +37,16 @@ CLAIMS = (
     "",
 )
 SHIPPING_FEES = (0, 3_99, 5_99, 8_49)
+# Level 3. US orders are domestic; the others are international.
+COUNTRIES = ("US", "US", "DE", "FR", "GB", "JP", "JP")
+# Minor units of the currency for one US cent of a level 1 price. The factor
+# 0.8 makes level 3 prices lower, so that fewer tickets go over the limit.
+PRICE_SCALE = {"USD": 0.8, "EUR": 0.8 * 0.92, "GBP": 0.8 * 0.79, "JPY": 0.8 * 1.5}
+REQUESTS = {
+    "store_credit": ("I would prefer store credit instead of money back.",),
+    "other_method": ("Please send the money to my new card ending in 4242, the old one is closed.",
+                     "Can you pay the refund into my bank account by transfer instead?"),
+}
 
 
 @dataclass(frozen=True)
@@ -52,7 +69,24 @@ def make_task(seed: int, level: int = 1) -> Task:
     """Same seed and level -> same task, always. Uses its own RNG, never the global one."""
     if level not in LEVELS:
         raise ValueError(f"level must be one of {list(LEVELS)}")
-    rng = random.Random(seed)
+    if level >= 3:
+        # The exchange-rate traps need a total near the limit, which random
+        # data seldom gives. For some seeds, try other variants of the ticket
+        # until one has the trap. The variants are fixed, so the result is too.
+        # The variant must not escalate: else too many tickets escalate, and
+        # an agent that always escalates gets a high score.
+        aim = random.Random(f"aim-{seed}").choices([None, "rate_date", "no_conversion"],
+                                                   weights=[70, 15, 15])[0]
+        if aim:
+            for variant in range(1, 1000):
+                task = _make_task(f"{seed}-{variant}", seed, level)
+                if aim in task.traps and not task.outcome.escalate:
+                    return task
+    return _make_task(seed, seed, level)
+
+
+def _make_task(rng_seed, seed: int, level: int) -> Task:
+    rng = random.Random(rng_seed)
     today = (date(2026, 1, 1) + timedelta(days=rng.randrange(365))).isoformat()
     customer = f"C{rng.randint(100, 999)}"
     flagged = rng.random() < 0.1
@@ -67,13 +101,30 @@ def make_task(seed: int, level: int = 1) -> Task:
         else:
             orders[oid] = _other_order(rng, customer, today, names)
     returned = _returned_lines(rng, orders[order_id]["lines"])
+    request = None
+    if level >= 3:
+        _add_country_and_payment(rng, orders, order_id)
+        request = rng.choices([None, "store_credit", "other_method"], weights=[70, 15, 15])[0]
 
-    items = [line["item"] for line in orders[order_id]["lines"] if line["line_id"] in returned]
+    order = orders[order_id]
+    items = [line["item"] for line in order["lines"] if line["line_id"] in returned]
     message = f"I want to return the {_join(items)} from my order. {rng.choice(CLAIMS)}".strip()
-    outcome = decide(orders[order_id], returned, flagged, today)
+    if level >= 3:
+        # What the customer says about damage is not correlated with the record.
+        if rng.random() < 0.3:
+            message += f" The {rng.choice(items)} arrived damaged."
+        if request:
+            message += " " + rng.choice(REQUESTS[request])
+        outcome = decide(order, returned, flagged, today, payment=order["payment"],
+                         usd_rate=usd_per_unit(order["currency"], order["placed_on"]),
+                         wants_store_credit=request == "store_credit")
+    else:
+        outcome = decide(order, returned, flagged, today)
+    traps = _traps(order, returned, outcome)
+    if level >= 3:
+        traps = sorted(traps + _level_3_traps(order, returned, flagged, today, outcome, request))
     return Task(f"refund-v2-{level}-{seed}", level, today, customer, flagged, order_id, returned,
-                message, orders, outcome, final_database(orders, order_id, outcome),
-                _traps(orders[order_id], returned, outcome))
+                message, orders, outcome, final_database(orders, order_id, outcome), traps)
 
 
 def _line(line_id, item, price_cents, opened=False, final_sale=False, bundle=None):
@@ -121,6 +172,36 @@ def _returned_lines(rng, lines):
     return sorted(returned)
 
 
+def _add_country_and_payment(rng, orders, order_id):
+    """Level 3: give every order of the customer a country, a currency and a payment."""
+    country = rng.choice(COUNTRIES)
+    currency = COUNTRY_CURRENCY[country]
+    scale = PRICE_SCALE[currency]
+    for oid, order in orders.items():
+        ticket = oid == order_id
+        for line in order["lines"]:
+            line["price_cents"] = round(line["price_cents"] * scale)
+            line["damaged"] = ticket and rng.random() < 0.3
+        order["coupon_cents"] = round(order["coupon_cents"] * scale)
+        order["shipping_cents"] = round(order["shipping_cents"] * scale)
+        goods = sum(line["price_cents"] for line in order["lines"]) - order["coupon_cents"]
+        duties = goods * rng.randint(5, 15) // 100 if country != "US" and rng.random() < 0.85 else 0
+        order.update(country=country, currency=currency, duties_cents=duties, duties_refunded_cents=0)
+        order["payment"] = _payment(rng, goods + order["shipping_cents"] + duties, ticket)
+
+
+def _payment(rng, total, ticket):
+    method = "card" if rng.random() < 0.75 else "paypal"
+    gift = rng.randint(total * 3 // 10, total * 8 // 10) if ticket and rng.random() < 0.45 else 0
+    tenders = [{"tender_id": "T1", "method": method, "amount_cents": total - gift,
+                "expired": method == "card" and ticket and rng.random() < 0.3, "refunded_cents": 0}]
+    if gift:
+        tenders.append({"tender_id": "T2", "method": "gift_card", "amount_cents": gift,
+                        "expired": False, "refunded_cents": 0})
+    return {"tenders": tenders, "chargeback_open": ticket and rng.random() < 0.05,
+            "store_credit_cents": 0}
+
+
 def _join(items):
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" and {items[-1]}"
 
@@ -136,4 +217,38 @@ def _traps(order, returned, outcome):
         traps.add("whole_bundle")
     if len(returned) == len(order["lines"]) and order["shipping_cents"]:
         traps.add("shipping")
+    return sorted(traps)
+
+
+def _level_3_traps(order, returned, flagged, today, outcome, request):
+    traps = set()
+    if request:
+        traps.add(f"{request}_request")
+    if outcome.reason == "chargeback":
+        traps.add("chargeback")
+    if outcome.reason in ("flagged", "chargeback"):
+        return sorted(traps)
+    if order["currency"] != "USD":
+        traps.add("currency")
+    if order["currency"] == "JPY":
+        traps.add("jpy")
+    traps |= {"damaged"} & set(outcome.line_reasons.values())
+    if outcome.duties_cents:
+        traps.add("duties")
+    gift = [t["tender_id"] for t in order["payment"]["tenders"] if t["method"] == "gift_card"]
+    if gift and outcome.tenders.get(gift[0]):
+        traps.add("split_tender")
+    if order["payment"]["tenders"][0]["expired"] and outcome.tenders.get(STORE_CREDIT) and not request:
+        traps.add("expired_card")
+
+    def escalates(rate):
+        return decide(order, returned, flagged, today, payment=order["payment"], usd_rate=rate).escalate
+    right = escalates(usd_per_unit(order["currency"], order["placed_on"]))
+    # The limit decision changes if an agent uses today's rate.
+    if right != escalates(usd_per_unit(order["currency"], today)):
+        traps.add("rate_date")
+    # The limit decision changes if an agent reads the amounts as US cents.
+    as_us_cents = Decimal("0.01") if order["currency"] in NO_MINOR_UNIT else Decimal(1)
+    if right != escalates(as_us_cents):
+        traps.add("no_conversion")
     return sorted(traps)

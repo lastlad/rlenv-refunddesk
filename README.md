@@ -11,7 +11,7 @@ The repository has two versions of the environment:
 | Version | Package | Tickets | Difficulty |
 |---|---|---|---|
 | v1 | `refund_desk_v1_env/` | One item, 5 rules, 6 tools | Strong models get 100/100. Start here to learn the parts |
-| v2 | `refund_desk_v2_env/` | Many lines, coupons, bundles, shipping fees, in levels | Harder. Only level 1 is available now. Read [the v2 environment](docs/v2/1-environment.md) |
+| v2 | `refund_desk_v2_env/` | Many lines, coupons, bundles, currencies and payments, in levels | Harder. The levels 1 and 3 are available now. Read [the v2 environment](docs/v2/1-environment.md) |
 
 The rest of this page shows v1. v2 has the same parts.
 
@@ -71,6 +71,7 @@ refund_desk_v1_env/                 THE v1 ENVIRONMENT PACKAGE (made with `opene
 refund_desk_v2_env/                 THE v2 ENVIRONMENT PACKAGE: the same parts, and also
   server/money.py                     the coupon split, in whole cents
   server/dates.py                     days between two calendar dates
+  server/fx.py                        currencies and synthetic exchange rates
 evals/                              THE EXAM: test a model or an agent
   run_exam.py                         the command
   exam.py                             the exam loop, for any environment version

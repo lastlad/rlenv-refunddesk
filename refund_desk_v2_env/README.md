@@ -18,19 +18,21 @@ lines of an order. The order can have a coupon, a shipping fee, bundles and
 final-sale lines. The agent must decide each line and refund it with its own
 tool call.
 
-The tools are `list_orders`, `lookup_order`, `check_customer`, `issue_refund`,
-`refund_shipping`, `escalate` and `reply`. The `reply` tool ends the ticket.
-An episode has 16 steps maximum.
+The tools are `list_orders`, `lookup_order`, `check_customer`, `get_payment`,
+`get_exchange_rate`, `issue_refund`, `refund_shipping`, `refund_duties`,
+`escalate` and `reply`. The `reply` tool ends the ticket. An episode has 20
+steps maximum.
 
-The tickets come in levels. Only level 1 is available now.
+The tickets come in levels. The levels 1 and 3 are available now.
 
 | Level | What it adds |
 |---|---|
 | 1 | Orders with 2 to 5 lines, a coupon split with the largest remainder method, shipping fees, bundles, final-sale lines and calendar dates |
+| 3 | International orders and payments: currencies, synthetic exchange rates, import duties, damaged items, two tenders, store credit, expired cards and chargebacks |
 
-The reward is `verified_reward`: +1 if the final database is exactly correct,
--1 for a refund that the policy does not allow, and 0 for other results. The
-environment subtracts 0.01 for each step.
+The reward is `verified_reward`. It gives +1 if the final database is exactly
+correct, and -1 for a refund that the policy does not allow. It gives 0 for
+other results. The environment subtracts 0.01 for each step.
 
 ```python
 from refund_desk_v2_env import CallToolAction, RefundDeskV2Env

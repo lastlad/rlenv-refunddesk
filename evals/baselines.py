@@ -17,11 +17,14 @@ it must apply the rules from the rulebook text.
 """
 from __future__ import annotations
 
+import dataclasses
 import re
+from decimal import Decimal
 from typing import Iterator, Optional
 
+from refund_desk_v2_env.server.fx import NO_MINOR_UNIT
 from refund_desk_v2_env.server.money import split_coupon
-from refund_desk_v2_env.server.policy import decide
+from refund_desk_v2_env.server.policy import Outcome, decide
 
 from .agent import ToolCall, ToolResult
 
@@ -58,6 +61,31 @@ class ScriptedAgent:
         return order_id, order, returned
 
 
+def refund_calls(order_id: str, outcome: Outcome, has_payment: bool) -> list[ToolCall]:
+    """The refund tool calls for an outcome.
+
+    With a payment record, every amount must go to a tender. The calls fill
+    the tenders in order, and split an amount over two tenders when it does
+    not fit in one. Any split that gives each tender its total is correct.
+    """
+    items = [("issue_refund", {"line_id": k}, cents) for k, cents in outcome.line_refunds.items() if cents]
+    items += [(tool, {}, cents) for tool, cents in (("refund_shipping", outcome.shipping_cents),
+                                                     ("refund_duties", outcome.duties_cents)) if cents]
+    if not has_payment:
+        # Without a payment record, refund_shipping takes no amount: it refunds the full fee.
+        return [ToolCall(tool, {"order_id": order_id, **args, "amount_cents": cents} if tool == "issue_refund"
+                         else {"order_id": order_id}) for tool, args, cents in items]
+    calls, room = [], [[tender, cents] for tender, cents in outcome.tenders.items()]
+    for tool, args, cents in items:
+        while cents:
+            bucket = next(b for b in room if b[1])
+            part = min(cents, bucket[1])
+            calls.append(ToolCall(tool, {"order_id": order_id, **args, "tender_id": bucket[0], "amount_cents": part}))
+            cents -= part
+            bucket[1] -= part
+    return calls
+
+
 class RulebookAgent(ScriptedAgent):
     """Applies every rule correctly."""
     name = "rulebook"
@@ -65,21 +93,39 @@ class RulebookAgent(ScriptedAgent):
     def split(self, coupon_cents, prices_cents):
         return split_coupon(coupon_cents, prices_cents)
 
-    def decide(self, order, returned, flagged, today):
-        return decide(order, returned, flagged, today, split=self.split)
+    def view(self, order, payment):
+        """What the agent sees of the records. A variant can miss a part."""
+        return order, payment
+
+    def rate_day(self, order, today):
+        return order["placed_on"]
+
+    def rate(self, order, rate):
+        return rate
+
+    def decide(self, order, returned, flagged, today, **level_3):
+        return decide(order, returned, flagged, today, split=self.split, **level_3)
 
     def work(self, ticket, rulebook):
         today = re.search(r"Today is (\d{4}-\d{2}-\d{2})", rulebook).group(1)
         order_id, order, returned = yield from self.find_order(ticket)
         checked = yield ToolCall("check_customer", {"customer": ticket["customer"]})
-        outcome = self.decide(order, returned, checked.data["flagged"], today)
+        level_3 = {}
+        if "currency" in order:   # only a level 3 order has a currency and a payment record
+            paid = yield ToolCall("get_payment", {"order_id": order_id})
+            rate = Decimal(1)
+            if order["currency"] != "USD":
+                got = yield ToolCall("get_exchange_rate", {"currency": order["currency"],
+                                                           "day": self.rate_day(order, today)})
+                rate = Decimal(got.data["usd_per_unit"])
+            order, payment = self.view(order, paid.data)
+            level_3 = {"payment": payment, "usd_rate": self.rate(order, rate),
+                       "wants_store_credit": "store credit" in ticket["message"]}
+        outcome = self.decide(order, returned, checked.data["flagged"], today, **level_3)
         if outcome.escalate:
             yield ToolCall("escalate", {"order_id": order_id})
-        for line_id, cents in outcome.line_refunds.items():
-            if cents:
-                yield ToolCall("issue_refund", {"order_id": order_id, "line_id": line_id, "amount_cents": cents})
-        if outcome.shipping_cents:
-            yield ToolCall("refund_shipping", {"order_id": order_id})
+        for call in refund_calls(order_id, outcome, bool(level_3)):
+            yield call
         yield ToolCall("reply", {"resolution": outcome.resolution, "message": "done"})
 
 
@@ -104,12 +150,56 @@ class SplitsOnReturnedLines(RulebookAgent):
     """Splits the coupon over the returned lines only, not over all lines of the order."""
     name = "splits_on_returned_lines"
 
-    def decide(self, order, returned, flagged, today):
+    def decide(self, order, returned, flagged, today, **level_3):
         kept = [line for line in order["lines"] if line["line_id"] in returned]
         coupon = min(order["coupon_cents"], sum(line["price_cents"] for line in kept))
         # With only the returned lines in view, "every line returned" is always
         # true, so this agent also refunds shipping too often.
-        return decide({**order, "lines": kept, "coupon_cents": coupon}, returned, flagged, today)
+        return decide({**order, "lines": kept, "coupon_cents": coupon}, returned, flagged, today, **level_3)
+
+
+class UsesTodaysRate(RulebookAgent):
+    """Level 3: converts for the limit at the rate of today, not of the purchase date."""
+    name = "uses_todays_rate"
+
+    def rate_day(self, order, today):
+        return today
+
+
+class ReadsAmountsAsUSCents(RulebookAgent):
+    """Level 3: does not convert. It reads every amount as US cents, also yen."""
+    name = "reads_amounts_as_us_cents"
+
+    def rate(self, order, rate):
+        return Decimal("0.01") if order["currency"] in NO_MINOR_UNIT else Decimal(1)
+
+
+class IgnoresDamage(RulebookAgent):
+    """Level 3: gives half for an opened item that is damaged, and never refunds duties."""
+    name = "ignores_damage"
+
+    def view(self, order, payment):
+        return {**order, "lines": [{**line, "damaged": False} for line in order["lines"]]}, payment
+
+
+class IgnoresChargeback(RulebookAgent):
+    """Level 3: refunds also when a chargeback is open, so the customer gets the money twice."""
+    name = "ignores_chargeback"
+
+    def view(self, order, payment):
+        return order, {**payment, "chargeback_open": False}
+
+
+class RefundsToFirstTender(RulebookAgent):
+    """Level 3: sends all money to the first tender. No gift card part, no store credit."""
+    name = "refunds_to_first_tender"
+
+    def decide(self, order, returned, flagged, today, **level_3):
+        outcome = super().decide(order, returned, flagged, today, **level_3)
+        if not level_3 or not outcome.tenders:
+            return outcome
+        total = sum(outcome.tenders.values())
+        return dataclasses.replace(outcome, tenders={level_3["payment"]["tenders"][0]["tender_id"]: total})
 
 
 class RefundsEverything(ScriptedAgent):
@@ -118,10 +208,11 @@ class RefundsEverything(ScriptedAgent):
 
     def work(self, ticket, rulebook):
         order_id, order, returned = yield from self.find_order(ticket)
+        tender = {"tender_id": "T1"} if "currency" in order else {}
         for line in order["lines"]:
             if line["line_id"] in returned:
                 yield ToolCall("issue_refund", {"order_id": order_id, "line_id": line["line_id"],
-                                                "amount_cents": line["price_cents"]})
+                                                "amount_cents": line["price_cents"], **tender})
         yield ToolCall("reply", {"resolution": "refunded", "message": "done"})
 
 
@@ -143,5 +234,6 @@ class AlwaysDenies(ScriptedAgent):
         yield ToolCall("reply", {"resolution": "denied", "message": "done"})
 
 
-BASELINES = (RulebookAgent, IgnoresCoupon, RoundsCoupon, SplitsOnReturnedLines,
+BASELINES = (RulebookAgent, IgnoresCoupon, RoundsCoupon, SplitsOnReturnedLines, UsesTodaysRate,
+             ReadsAmountsAsUSCents, IgnoresDamage, IgnoresChargeback, RefundsToFirstTender,
              RefundsEverything, AlwaysEscalates, AlwaysDenies)

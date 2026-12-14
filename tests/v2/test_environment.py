@@ -7,8 +7,8 @@ from refund_desk_v2_env.server.refund_desk_v2_environment import RefundDeskV2Env
 from .answer_key import correct_calls
 
 SEED = 2_000_001
-TOOLS = {"list_orders", "lookup_order", "check_customer", "issue_refund", "refund_shipping",
-         "escalate", "reply"}
+TOOLS = {"list_orders", "lookup_order", "check_customer", "get_payment", "get_exchange_rate",
+         "issue_refund", "refund_shipping", "refund_duties", "escalate", "reply"}
 
 
 @pytest.fixture
@@ -72,6 +72,70 @@ def test_the_step_limit_ends_the_episode(env):
     assert observation.reward == pytest.approx(-0.01 * RefundDeskV2Environment.MAX_STEPS)
     with pytest.raises(RuntimeError):
         env.step(call("check_customer", customer=env.task.customer))
+
+
+def level_3_ticket(env, condition):
+    """Reset to the first level 3 ticket with a payment that meets the condition."""
+    for seed in range(2_000_100, 2_001_000):
+        env.reset(seed=seed, level=3)
+        order = env.task.orders[env.task.order_id]
+        if condition(order["payment"]):
+            return env.task.order_id, order
+    raise AssertionError("no such ticket")
+
+
+def test_a_level_1_order_has_no_payment_record(env):
+    env.reset(seed=SEED)
+    assert "no payment record" in env.step(call("get_payment", order_id=env.task.order_id)).error.message
+
+
+def test_lookup_order_does_not_show_the_payment(env):
+    oid, _ = level_3_ticket(env, lambda payment: True)
+    looked_up = env.step(call("lookup_order", order_id=oid)).result.data["order"]
+    assert "payment" not in looked_up and looked_up["currency"]
+    assert env.step(call("get_payment", order_id=oid)).result.data["tenders"]
+
+
+def test_a_level_3_refund_needs_a_tender_that_paid(env):
+    oid, order = level_3_ticket(env, lambda payment: not payment["tenders"][0]["expired"])
+    line_id = order["lines"][0]["line_id"]
+    assert "give a tender_id" in env.step(call("issue_refund", order_id=oid, line_id=line_id,
+                                               amount_cents=1)).error.message
+    assert "not paid with" in env.step(call("issue_refund", order_id=oid, line_id=line_id, amount_cents=1,
+                                            tender_id="T9")).error.message
+    assert env.step(call("issue_refund", order_id=oid, line_id=line_id, amount_cents=1, tender_id="T1")).error is None
+    assert "already refunded to T1" in env.step(call("issue_refund", order_id=oid, line_id=line_id,
+                                                     amount_cents=1, tender_id="T1")).error.message
+
+
+def test_one_line_can_go_to_two_tenders(env):
+    oid, order = level_3_ticket(env, lambda payment: len(payment["tenders"]) == 2
+                                and not payment["tenders"][0]["expired"])
+    line_id = order["lines"][0]["line_id"]
+    for tender in ("T1", "T2", "store_credit"):
+        assert env.step(call("issue_refund", order_id=oid, line_id=line_id, amount_cents=1,
+                             tender_id=tender)).error is None
+    assert env.db[oid]["lines"][0]["refunded_cents"] == 3
+
+
+def test_an_expired_card_and_an_overpaid_tender_are_rejected(env):
+    oid, order = level_3_ticket(env, lambda payment: payment["tenders"][0]["expired"])
+    line_id = order["lines"][0]["line_id"]
+    assert "expired" in env.step(call("issue_refund", order_id=oid, line_id=line_id, amount_cents=1,
+                                      tender_id="T1")).error.message
+    # A gift card that paid less than the first line costs.
+    oid, order = level_3_ticket(env, lambda payment: len(payment["tenders"]) == 2 and payment["tenders"][1][
+        "amount_cents"] < env.task.orders[env.task.order_id]["lines"][0]["price_cents"])
+    gift = order["payment"]["tenders"][1]["amount_cents"]
+    assert "more than was paid" in env.step(call("issue_refund", order_id=oid, line_id="L1",
+                                                 amount_cents=gift + 1, tender_id="T2")).error.message
+
+
+def test_the_exchange_rate_tool_checks_the_date(env):
+    env.reset(seed=SEED)
+    assert "date like" in env.step(call("get_exchange_rate", currency="EUR", day="March 3")).error.message
+    rate = env.step(call("get_exchange_rate", currency="EUR", day="2026-03-03")).result.data["usd_per_unit"]
+    assert isinstance(rate, str) and float(rate) > 0
 
 
 def test_one_episode_over_the_real_server(server_url_v2):

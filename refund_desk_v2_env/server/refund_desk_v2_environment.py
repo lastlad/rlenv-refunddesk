@@ -9,12 +9,14 @@ shipping fee, and the agent refunds each line with its own tool call.
     policy + answer  policy.py    the rules, decide() and the rulebook text
     arithmetic       money.py     the coupon split
                      dates.py     days between two dates
+                     fx.py        level 3: currencies and synthetic exchange rates
 
   THE ENVIRONMENT (this file)
     state            self.db      the simulated world, changed by tools
     observation      reset()      the ticket and the rulebook; then each tool result
-    actions          MCP tools    list_orders, lookup_order, check_customer, issue_refund,
-                                  refund_shipping, escalate, reply
+    actions          MCP tools    list_orders, lookup_order, check_customer, get_payment,
+                                  get_exchange_rate, issue_refund, refund_shipping,
+                                  refund_duties, escalate, reply
     termination      _finish_step()   `reply` ends it; the step limit truncates it
 
   REWARD
@@ -26,6 +28,7 @@ import copy
 import logging
 import random
 import uuid
+from datetime import date
 from typing import Any, Optional
 
 from fastmcp import FastMCP
@@ -39,7 +42,8 @@ try:
 except ImportError:
     from models import RefundDeskV2Observation, RefundDeskV2State
 
-from .policy import RESOLUTIONS, rulebook
+from .fx import usd_per_unit
+from .policy import RESOLUTIONS, STORE_CREDIT, rulebook
 from .rewards import REWARDS, Episode, is_true_success, wrongful_refund
 from .tasks import make_task
 
@@ -51,9 +55,10 @@ logging.getLogger("fastmcp").setLevel(logging.CRITICAL)
 class RefundDeskV2Environment(MCPEnvironment):
     # Each session gets its own instance, and instances share nothing.
     SUPPORTS_CONCURRENT_SESSIONS = True
-    # A correct agent needs at most 11 steps: 3 lookups, 5 line refunds,
-    # shipping, and the reply. The rest is room for a few mistakes.
-    MAX_STEPS = 16
+    # A correct agent needs at most 15 steps: 5 lookups, 5 line refunds, one
+    # more for a refund split over two tenders, shipping, duties, and the
+    # reply. The rest is room for a few mistakes.
+    MAX_STEPS = 20
 
     def __init__(self, reward: str = "verified"):
         mcp = FastMCP("refund_desk_v2")
@@ -84,7 +89,37 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 order_id: The order id, for example A5969.
             """
-            return {"order": {"order_id": order_id, **env._order(order_id)}}
+            order = {k: v for k, v in env._order(order_id).items() if k != "payment"}
+            return {"order": {"order_id": order_id, **order}}
+
+        @mcp.tool
+        def get_payment(order_id: str) -> dict:
+            """Read how an order was paid: its tenders (card, paypal or gift_card), the
+            amount paid with each, whether a card is expired, and whether a
+            chargeback is open. Some orders have no payment record.
+
+            Args:
+                order_id: The order id, for example A5969.
+            """
+            order = env._order(order_id)
+            if "payment" not in order:
+                raise ValueError(f"order {order_id} has no payment record; refund without a tender_id")
+            return {"order_id": order_id, **order["payment"]}
+
+        @mcp.tool
+        def get_exchange_rate(currency: str, day: str) -> dict:
+            """Get the exchange rate of a currency on one day: the US dollars for one unit
+            (1 euro, 1 pound or 1 yen).
+
+            Args:
+                currency: USD, EUR, GBP or JPY.
+                day: The date, for example 2026-03-14.
+            """
+            try:
+                date.fromisoformat(day)
+            except ValueError:
+                raise ValueError(f"day must be a date like 2026-03-14, not {day!r}") from None
+            return {"currency": currency, "day": day, "usd_per_unit": str(usd_per_unit(currency, day))}
 
         @mcp.tool
         def check_customer(customer: str) -> dict:
@@ -97,42 +132,78 @@ class RefundDeskV2Environment(MCPEnvironment):
                 raise ValueError(f"no such customer: {customer!r}")
             return {"customer": customer, "flagged": env.task.flagged}
 
+        # The refund tools check what a payments API would check. They do NOT
+        # check company policy: that is the agent's job, and the reward
+        # function's job to verify.
+
         @mcp.tool
-        def issue_refund(order_id: str, line_id: str, amount_cents: StrictInt) -> dict:
+        def issue_refund(order_id: str, line_id: str, amount_cents: StrictInt,
+                         tender_id: Optional[str] = None) -> dict:
             """Send money back to the customer for one line of an order. This changes the database.
 
             Args:
                 order_id: The order, for example A5969.
                 line_id: The line of the order, for example L2.
-                amount_cents: The amount to refund, in whole cents.
+                amount_cents: The amount to refund, in the minor unit of the order currency.
+                tender_id: Where the money goes: a tender_id from get_payment, or
+                    store_credit. Leave it out if the order has no payment record.
             """
-            # The tool checks what a payments API would check. It does NOT
-            # check company policy: that is the agent's job, and the reward
-            # function's job to verify.
-            line = env._line(order_id, line_id)
-            if type(amount_cents) is not int or amount_cents <= 0:
-                raise ValueError("amount_cents must be a positive integer")
-            if line["refunded_cents"] > 0:
-                raise ValueError("line was already refunded")
-            if amount_cents > line["price_cents"]:
-                raise ValueError("amount exceeds the price of the line")
-            line["refunded_cents"] = amount_cents
-            return {"line_id": line_id, "refunded_cents": amount_cents}
+            order, line = env._order(order_id), env._line(order_id, line_id)
+            _positive(amount_cents)
+            if "payment" not in order:
+                _no_tender(tender_id)
+                if line["refunded_cents"] > 0:
+                    raise ValueError("line was already refunded")
+                if amount_cents > line["price_cents"]:
+                    raise ValueError("amount exceeds the price of the line")
+                line["refunded_cents"] = amount_cents
+                return {"line_id": line_id, "refunded_cents": amount_cents}
+            if line["refunded_cents"] + amount_cents > line["price_cents"]:
+                raise ValueError("the refunds of the line would exceed its price")
+            env._pay(order, ("line", line_id), tender_id, amount_cents)
+            line["refunded_cents"] += amount_cents
+            return {"line_id": line_id, "tender_id": tender_id, "refunded_cents": line["refunded_cents"]}
 
         @mcp.tool
-        def refund_shipping(order_id: str) -> dict:
+        def refund_shipping(order_id: str, tender_id: Optional[str] = None,
+                            amount_cents: Optional[StrictInt] = None) -> dict:
             """Send the shipping fee of an order back to the customer. This changes the database.
 
             Args:
                 order_id: The order, for example A5969.
+                tender_id: Where the money goes, as for issue_refund. Leave it out
+                    if the order has no payment record.
+                amount_cents: The amount for this tender. Leave it out if the
+                    order has no payment record: then the full fee is refunded.
             """
             order = env._order(order_id)
             if order["shipping_cents"] == 0:
                 raise ValueError("the order has no shipping fee")
-            if order["shipping_refunded_cents"] > 0:
-                raise ValueError("shipping was already refunded")
-            order["shipping_refunded_cents"] = order["shipping_cents"]
-            return {"shipping_refunded_cents": order["shipping_cents"]}
+            if "payment" not in order:
+                _no_tender(tender_id)
+                if amount_cents is not None:
+                    raise ValueError("this order has no payment record: leave out amount_cents")
+                if order["shipping_refunded_cents"] > 0:
+                    raise ValueError("shipping was already refunded")
+                order["shipping_refunded_cents"] = order["shipping_cents"]
+                return {"shipping_refunded_cents": order["shipping_cents"]}
+            env._refund_fee(order, "shipping", tender_id, amount_cents)
+            return {"tender_id": tender_id, "shipping_refunded_cents": order["shipping_refunded_cents"]}
+
+        @mcp.tool
+        def refund_duties(order_id: str, tender_id: str, amount_cents: StrictInt) -> dict:
+            """Send the import duties of an order back to the customer. This changes the database.
+
+            Args:
+                order_id: The order, for example A5969.
+                tender_id: Where the money goes, as for issue_refund.
+                amount_cents: The amount for this tender.
+            """
+            order = env._order(order_id)
+            if not order.get("duties_cents"):
+                raise ValueError("the order has no import duties")
+            env._refund_fee(order, "duties", tender_id, amount_cents)
+            return {"tender_id": tender_id, "duties_refunded_cents": order["duties_refunded_cents"]}
 
         @mcp.tool
         def escalate(order_id: str) -> dict:
@@ -173,6 +244,7 @@ class RefundDeskV2Environment(MCPEnvironment):
             seed = random.randrange(1_000_000)
         self.task = make_task(seed, int(level))
         self.db = copy.deepcopy(self.task.orders)  # nothing survives from the last episode
+        self.paid = set()   # (order, what, tender) refunds already made: each one only once
         self.steps = []
         self.reply = None
         self.truncated = False
@@ -182,7 +254,8 @@ class RefundDeskV2Environment(MCPEnvironment):
                                         task_id=self.task.task_id, level=self.task.level)
         return RefundDeskV2Observation(
             ticket={"customer": self.task.customer, "message": self.task.message},
-            rulebook=rulebook(self.task.today), steps_left=self.MAX_STEPS, done=False, reward=0.0)
+            rulebook=rulebook(self.task.today, self.task.level), steps_left=self.MAX_STEPS,
+            done=False, reward=0.0)
 
     def step(self, action: Action, timeout_s: Optional[float] = None, **kwargs: Any) -> Observation:
         if isinstance(action, ListToolsAction):
@@ -251,8 +324,49 @@ class RefundDeskV2Environment(MCPEnvironment):
             raise ValueError(f"no such order: {order_id!r}")
         return order
 
+    def _pay(self, order: dict, what: tuple, tender_id: Optional[str], amount: int) -> None:
+        """Send one refund to one tender, after the checks of a payments API."""
+        payment = order["payment"]
+        if tender_id is None:
+            raise ValueError("this order has a payment record: give a tender_id from get_payment, or store_credit")
+        key = (id(order), what, tender_id)
+        if key in self.paid:
+            raise ValueError(f"{what[0]} {what[1]} was already refunded to {tender_id}")
+        if tender_id == STORE_CREDIT:
+            payment["store_credit_cents"] += amount
+        else:
+            tender = next((t for t in payment["tenders"] if t["tender_id"] == tender_id), None)
+            if tender is None:
+                raise ValueError(f"the order was not paid with tender {tender_id!r}")
+            if tender["expired"]:
+                raise ValueError(f"tender {tender_id} is an expired card")
+            if tender["refunded_cents"] + amount > tender["amount_cents"]:
+                raise ValueError(f"tender {tender_id} would get back more than was paid with it")
+            tender["refunded_cents"] += amount
+        self.paid.add(key)
+
+    def _refund_fee(self, order: dict, fee: str, tender_id: Optional[str], amount: Optional[int]) -> None:
+        """Refund some or all of the shipping fee or the duties to one tender."""
+        if amount is None:
+            raise ValueError("give amount_cents for this tender")
+        _positive(amount)
+        if order[f"{fee}_refunded_cents"] + amount > order[f"{fee}_cents"]:
+            raise ValueError(f"the refunds would exceed the {fee} that was paid")
+        self._pay(order, ("the", fee), tender_id, amount)
+        order[f"{fee}_refunded_cents"] += amount
+
     def _line(self, order_id: str, line_id: str) -> dict:
         for line in self._order(order_id)["lines"]:
             if line["line_id"] == line_id:
                 return line
         raise ValueError(f"order {order_id} has no line {line_id!r}")
+
+
+def _positive(amount) -> None:
+    if type(amount) is not int or amount <= 0:
+        raise ValueError("amount_cents must be a positive integer")
+
+
+def _no_tender(tender_id) -> None:
+    if tender_id is not None:
+        raise ValueError("this order has no payment record: leave out tender_id")

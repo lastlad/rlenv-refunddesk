@@ -66,3 +66,18 @@ def test_naive_reward_pays_for_the_right_words_without_the_work():
     reply_only = correct_calls(make_task(seed))[-1:]
     assert run(RefundDeskV2Environment(reward="naive"), seed, reply_only).reward > 0.9
     assert run(RefundDeskV2Environment(), seed, reply_only).reward < 0
+
+
+def test_the_right_amount_on_the_wrong_tender_is_a_wrongful_refund():
+    """Store credit instead of the card: the total is right, the place is wrong."""
+    seed = next(s for s in range(2_000_100, 2_001_000)
+                if (t := make_task(s, 3)).outcome.resolution == "refunded"
+                and set(t.outcome.tenders) == {"T1"})
+    calls = [c if "tender_id" not in c.arguments else
+             type(c)(c.name, {**c.arguments, "tender_id": "store_credit"})
+             for c in correct_calls(make_task(seed, 3))]
+    env = RefundDeskV2Environment()
+    env.reset(seed=seed, level=3)
+    for tool_call in calls:
+        observation = env.step(CallToolAction(tool_name=tool_call.name, arguments=tool_call.arguments))
+    assert observation.metadata["wrongful_refund"] and observation.reward < -1

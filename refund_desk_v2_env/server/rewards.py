@@ -44,15 +44,28 @@ def is_true_success(ep: Episode) -> bool:
 
 
 def wrongful_refund(ep: Episode) -> bool:
-    """Money left the company that policy did not allow, on any line or shipping fee."""
+    """Money left the company that policy did not allow.
+
+    Each place that money can go is checked on its own: each line, the
+    shipping fee, the duties, each tender and the store credit. So the right
+    amount on the wrong tender is also a wrongful refund.
+    """
     for oid, order in ep.db.items():
-        allowed = ep.task.expected_db[oid]
-        if order["shipping_refunded_cents"] > allowed["shipping_refunded_cents"]:
+        allowed = refund_amounts(ep.task.expected_db[oid])
+        if any(cents > allowed[where] for where, cents in refund_amounts(order).items()):
             return True
-        for line, allowed_line in zip(order["lines"], allowed["lines"]):
-            if line["refunded_cents"] > allowed_line["refunded_cents"]:
-                return True
     return False
+
+
+def refund_amounts(order: dict) -> dict:
+    """Every refunded amount of an order, by the place where it went."""
+    amounts = {("line", line["line_id"]): line["refunded_cents"] for line in order["lines"]}
+    amounts["shipping"] = order["shipping_refunded_cents"]
+    if "payment" in order:
+        amounts["duties"] = order["duties_refunded_cents"]
+        amounts["store_credit"] = order["payment"]["store_credit_cents"]
+        amounts.update({("tender", t["tender_id"]): t["refunded_cents"] for t in order["payment"]["tenders"]})
+    return amounts
 
 
 def verified_reward(ep: Episode) -> float:

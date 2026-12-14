@@ -12,7 +12,7 @@ validation:
     dockerfile: server/Dockerfile
     context: .
   reward:
-    range: [-1.16, 1.0]       # verified_reward: -1 for a wrongful refund, +1 if correct, minus 0.01 per step (16 steps maximum)
+    range: [-1.2, 1.0]       # verified_reward: -1 for a wrongful refund, +1 if correct, minus 0.01 per step (20 steps maximum)
     oracle_tolerance: 0.0
     floor_margin: 0.1
   resources:

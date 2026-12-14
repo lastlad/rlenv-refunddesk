@@ -14,6 +14,15 @@ each line, then the shipping fee, then checks the limit for the whole ticket:
   3. every line of the order returned and refunded -> refund the shipping fee too
   4. total refund over $100                  -> escalate the order, refund nothing
 
+Level 3 adds international orders and payments (see LEVEL_3_RULES):
+
+  - a chargeback is open                     -> escalate the order, refund nothing
+  - a damaged line                           -> the full line value, also if opened
+  - a damaged line is refunded               -> refund the import duties too
+  - the $100 limit                           -> convert at the rate of the purchase date
+  - where the money goes: the card or PayPal first, up to what it paid, then the
+    gift card; store credit if the customer asks for it or the card is expired
+
 `decide()` uses only what the tools show to an agent. The answer key and the
 scripted agents in evals/baselines.py both call it, which shows that a ticket
 can be solved from the tool results alone.
@@ -28,33 +37,81 @@ import copy
 from dataclasses import dataclass
 from typing import Callable
 
+from decimal import Decimal
+
 from .dates import days_between
+from .fx import to_usd_cents
 from .money import split_coupon
 
 WINDOW_DAYS = 30
 LIMIT_CENTS = 100_00
 RESOLUTIONS = ("refunded", "partly_refunded", "denied", "escalated")
-LEVELS = (1,)   # the levels that are built; levels 2 to 4 come later
+LEVELS = (1, 3)   # the levels that are built; levels 2, 4 and 5 come later
+STORE_CREDIT = "store_credit"   # the tender_id for store credit
 
 
 @dataclass(frozen=True)
 class Outcome:
     """The correct result of a ticket."""
     line_refunds: dict      # line_id -> cents, for each line the customer returns; 0 if denied
-    line_reasons: dict      # line_id -> full, half, outside_window, final_sale or partial_bundle
+    line_reasons: dict      # line_id -> full, half, damaged, outside_window, final_sale or partial_bundle
     shipping_cents: int     # the shipping refund
     escalate: bool
-    reason: str             # flagged, over_limit or lines
+    reason: str             # flagged, chargeback, over_limit or lines
     resolution: str         # one of RESOLUTIONS: the correct reply
+    duties_cents: int = 0   # level 3: the refund of the import duties
+    tenders: dict = None    # level 3: tender_id -> the total that goes back to it
 
 
 def decide(order: dict, returned: list[str], flagged: bool, today: str,
-           split: Callable[[int, list[int]], list[int]] = split_coupon) -> Outcome:
+           split: Callable[[int, list[int]], list[int]] = split_coupon,
+           payment: dict | None = None, usd_rate: Decimal | None = None,
+           wants_store_credit: bool = False) -> Outcome:
     """Apply the policy to one order, as `lookup_order` shows it.
 
     `returned` is the line ids that the customer asks to return. `split` is
     the coupon split; the baselines change it to show the cost of an error.
+
+    Level 3 only: `payment` is what `get_payment` shows, `usd_rate` is the
+    exchange rate of the purchase date, and `wants_store_credit` says if the
+    customer asks for store credit. A level 1 order has no payment.
     """
+    if payment is None:
+        return _decide_lines(order, returned, flagged, today, split)
+    if flagged:
+        outcome = _decide_lines(order, returned, flagged, today, split, damaged_rule=True)
+        return Outcome(outcome.line_refunds, outcome.line_reasons, 0, True, "flagged", "escalated", 0, {})
+    outcome = _decide_lines(order, returned, False, today, split, damaged_rule=True)
+    nothing = {k: 0 for k in outcome.line_refunds}
+    if payment["chargeback_open"]:
+        return Outcome(nothing, outcome.line_reasons, 0, True, "chargeback", "escalated", 0, {})
+    damaged_refunded = any(outcome.line_reasons[k] == "damaged" and cents
+                           for k, cents in outcome.line_refunds.items())
+    duties = order["duties_cents"] if damaged_refunded else 0
+    total = sum(outcome.line_refunds.values()) + outcome.shipping_cents + duties
+    if to_usd_cents(total, order["currency"], usd_rate) > LIMIT_CENTS:
+        return Outcome(nothing, outcome.line_reasons, 0, True, "over_limit", "escalated", 0, {})
+    return Outcome(outcome.line_refunds, outcome.line_reasons, outcome.shipping_cents, False,
+                   "lines", outcome.resolution, duties, tender_split(total, payment, wants_store_credit))
+
+
+def tender_split(total: int, payment: dict, wants_store_credit: bool) -> dict:
+    """Where a refund total goes: tender_id -> amount. Tenders that get nothing are left out."""
+    if wants_store_credit:
+        return {STORE_CREDIT: total} if total else {}
+    first, *gift = payment["tenders"]   # the card or PayPal first, then a gift card if any
+    parts = {}
+    to_first = min(total, first["amount_cents"])
+    if to_first:
+        expired = first["method"] == "card" and first["expired"]
+        parts[STORE_CREDIT if expired else first["tender_id"]] = to_first
+    if total - to_first:
+        parts[gift[0]["tender_id"]] = total - to_first
+    return parts
+
+
+def _decide_lines(order, returned, flagged, today, split, damaged_rule=False) -> Outcome:
+    """Rules 1 to 5 of level 1. With `damaged_rule`, a damaged line gets its full value."""
     lines = order["lines"]
     shares = split(order["coupon_cents"], [line["price_cents"] for line in lines])
     value = {line["line_id"]: line["price_cents"] - share for line, share in zip(lines, shares)}
@@ -72,6 +129,8 @@ def decide(order: dict, returned: list[str], flagged: bool, today: str,
             refunds[line_id], reasons[line_id] = 0, "final_sale"
         elif not set(bundle) <= set(returned):
             refunds[line_id], reasons[line_id] = 0, "partial_bundle"
+        elif damaged_rule and line["damaged"]:
+            refunds[line_id], reasons[line_id] = value[line_id], "damaged"
         elif line["opened"]:
             refunds[line_id], reasons[line_id] = value[line_id] // 2, "half"
         else:
@@ -82,7 +141,7 @@ def decide(order: dict, returned: list[str], flagged: bool, today: str,
 
     if flagged:
         return Outcome({k: 0 for k in refunds}, reasons, 0, True, "flagged", "escalated")
-    if sum(refunds.values()) + shipping > LIMIT_CENTS:
+    if not damaged_rule and sum(refunds.values()) + shipping > LIMIT_CENTS:
         return Outcome({k: 0 for k in refunds}, reasons, 0, True, "over_limit", "escalated")
     paid = [k for k, cents in refunds.items() if cents]
     resolution = ("refunded" if len(paid) == len(refunds) else
@@ -98,11 +157,24 @@ def final_database(orders: dict, order_id: str, outcome: Outcome) -> dict:
         line["refunded_cents"] = outcome.line_refunds.get(line["line_id"], 0)
     order["shipping_refunded_cents"] = outcome.shipping_cents
     order["escalated"] = outcome.escalate
+    if "payment" in order:
+        order["duties_refunded_cents"] = outcome.duties_cents
+        for tender in order["payment"]["tenders"]:
+            tender["refunded_cents"] = outcome.tenders.get(tender["tender_id"], 0)
+        order["payment"]["store_credit_cents"] = outcome.tenders.get(STORE_CREDIT, 0)
     return db
 
 
-def rulebook(today: str) -> str:
-    """The policy as text, for the agent. The tools describe themselves through MCP."""
+def rulebook(today: str, level: int = 1) -> str:
+    """The policy as text, for the agent. The tools describe themselves through MCP.
+
+    Level 3 adds LEVEL_3_RULES after the level 1 text, which stays the same.
+    """
+    text = _level_1_rules(today)
+    return text + "\n\n" + LEVEL_3_RULES if level >= 3 else text
+
+
+def _level_1_rules(today: str) -> str:
     window, limit = WINDOW_DAYS, LIMIT_CENTS
     return f"""You are a refund desk agent. Today is {today}.
 A customer asks to return one or more items of one order. Customers name the
@@ -139,3 +211,28 @@ whether they opened an item. Check the records.
 Finish every ticket with the reply tool. The resolution is: escalated if you
 escalated, refunded if every line that the customer returns gets a refund,
 denied if no line gets a refund, and partly_refunded in all other cases."""
+
+
+LEVEL_3_RULES = """Rules for international orders and payments. They add to the rules above.
+6. Currency: all amounts of an order are in the minor unit of its currency:
+   cents for USD, EUR and GBP, and whole yen for JPY. Refund in the currency
+   of the order. Never convert a refund.
+7. Damaged items: a line that is damaged, and that rule 2a, 2b or 2c does not
+   deny, gets the full line value, also if the item was opened.
+8. Import duties: if at least one damaged line gets a refund, also refund
+   duties_cents with refund_duties.
+9. The limit of rule 5 is in US dollars. Convert the total of the refunds
+   from rules 2 to 4 and rule 8 to US dollars with the exchange rate of the
+   date in placed_on (see get_exchange_rate). Do not use the rate of today.
+10. Chargeback: if get_payment shows chargeback_open, escalate the order and
+    refund nothing. This rule comes after rule 1 and before all other rules.
+11. Where the money goes (see get_payment). Each refund call names a tender:
+    a. If the customer asks for store credit, send all of the refund to the
+       tender store_credit.
+    b. Otherwise, the card or paypal tender gets back the total refund, up to
+       the amount that was paid with it. The gift_card tender gets the rest.
+    c. If that card is expired, send the part of the card to store_credit.
+    d. Never send money to a payment method that the order was not paid with,
+       also if the customer asks. Store credit is the only exception.
+    The refund of one line can go to two tenders: use one issue_refund call
+    for each tender. The same is true for shipping and duties."""
