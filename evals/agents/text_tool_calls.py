@@ -23,6 +23,9 @@ def system_prompt(rulebook: str, tools: list[dict]) -> str:
 
 
 def first_message(ticket: dict) -> str:
+    # A v2 level 4 ticket does not name the customer: the agent must ask.
+    if "customer" not in ticket:
+        return f"Ticket from an unknown customer: {ticket['message']}"
     return f"Ticket from customer {ticket['customer']}: {ticket['message']}"
 
 

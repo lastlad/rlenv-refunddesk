@@ -1,8 +1,9 @@
 """Give the exam to an agent, and show its score card.
 
-    .venv/bin/python -m evals.run_exam claude-code                  # Claude, a short test: 6 tickets
-    .venv/bin/python -m evals.run_exam claude-code --tickets 100    # Claude, the full exam
+    .venv/bin/python -m evals.run_exam claude-code                  # Claude, a short test: 6 v1 tickets
+    .venv/bin/python -m evals.run_exam claude-code --tickets 100    # Claude, the full v1 exam
     .venv/bin/python -m evals.run_exam claude-code --rules changed  # the same tickets, other rule numbers
+    .venv/bin/python -m evals.run_exam claude-code --env v2 --level 1   # the harder v2 environment
     .venv/bin/python -m evals.run_exam tinker                       # Inkling-2-Mini on Tinker
     .venv/bin/python -m evals.run_exam tinker --arg effort=0.6      # with more thinking
     .venv/bin/python -m evals.run_exam mlx                          # Gemma 4 on this Mac, with MLX
@@ -14,7 +15,7 @@ of the agent.
 
 The command reads secrets from the .env file.
 Without --url, the command starts the environment server in this program.
-A run of 100 tickets saves its score card to results/.
+A run of the full v1 exam saves its score card to results/v1/.
 """
 from __future__ import annotations
 
@@ -25,7 +26,8 @@ import sys
 
 from dotenv import load_dotenv
 
-from .exam import EXAM_TICKETS, print_card, run_exam, start_local_server
+from .exam import print_card, run_exam, start_local_server
+from .exams import EXAMS
 
 AGENTS = {
     "claude-code": "evals.agents.claude_code:ClaudeCodeAgent",
@@ -44,8 +46,10 @@ def load_agent(spec: str, kwargs: dict):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", help=f"one of {list(AGENTS)}, or module:Class")
-    parser.add_argument("--tickets", type=int, default=6, help=f"{EXAM_TICKETS} for the full exam")
-    parser.add_argument("--rules", choices=["normal", "changed"], default="normal")
+    parser.add_argument("--env", choices=list(EXAMS.SPECS), default="v1", help="the environment version")
+    parser.add_argument("--tickets", type=int, default=6, help="0 for the full exam (100 tickets in v1)")
+    parser.add_argument("--rules", help="v1 only: normal (default) or changed")
+    parser.add_argument("--level", help="v2 only: all (default) or one level number")
     parser.add_argument("--url", help="a running environment server; default: start one here")
     parser.add_argument("--name", help="the name for the score card; default: the name of the agent")
     parser.add_argument("--arg", action="append", default=[], metavar="KEY=VALUE",
@@ -57,12 +61,15 @@ def main(argv=None):
     agent = load_agent(args.agent, dict(a.split("=", 1) for a in args.arg))
     if args.name:
         agent.name = args.name
-    url = args.url or start_local_server()
+    options = {key: getattr(args, key) for key in ("rules", "level") if getattr(args, key) is not None}
+    spec = EXAMS[args.env]
     try:
-        card = run_exam(agent, url, args.tickets, args.rules, show=not args.quiet)
-    except RuntimeError as e:
+        spec.check_options(options)
+        url = args.url or start_local_server(spec.app)
+        card = run_exam(agent, url, args.tickets or None, options, show=not args.quiet, exam=args.env)
+    except (RuntimeError, ValueError) as e:
         sys.exit(str(e))
-    print_card(card)
+    print_card(card, args.env)
     if hasattr(agent, "input_tokens"):
         print(f"  model: {agent.model}   tokens: {agent.input_tokens:,} in, {agent.output_tokens:,} out")
 
