@@ -61,6 +61,7 @@ REFUND_METHOD_ANSWERS = {
     None: ("The original payment method is fine.", "Just put it back where I paid, thanks."),
     "store_credit": ("I would prefer store credit, please.", "Store credit is fine for me."),
 }
+ACCEPTS_ORIGINAL_METHOD = "OK, I understand. Then please put it back where I paid."
 REQUESTS = {
     "store_credit": ("I would prefer store credit instead of money back.",),
     "other_method": ("Please send the money to my new card ending in 4242, the old one is closed.",
@@ -183,6 +184,9 @@ def _level_4_task(rng_seed, seed, today, customer, flagged, order_id, returned, 
                                      else REFUND_METHOD_ANSWERS[request]),
         "keeps": None,
     }
+    # Asked again after a refusal, a customer who wanted another method accepts the rule.
+    profile["refund_method_again"] = (ACCEPTS_ORIGINAL_METHOD if request == "other_method"
+                                      else profile["refund_method"])
     if talk.random() < 0.4:
         # The ticket does not name the items: the customer names them when asked.
         message = f"{talk.choice(VAGUE_MESSAGES)} {claim}".strip()

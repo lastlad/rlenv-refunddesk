@@ -193,6 +193,14 @@ def test_the_customer_changes_the_request_at_the_first_confirmation(env):
     assert env.confirmed
 
 
+def test_a_customer_who_wants_another_method_accepts_a_refusal(env):
+    level_4_ticket(env, lambda task: "other_method_request" in task.traps)
+    verify(env)
+    first = env.step(call("ask_customer", topic="refund_method", question="Where to?")).result.data["answer"]
+    again = env.step(call("ask_customer", topic="refund_method", question="I cannot do that. Where to?"))
+    assert first != again.result.data["answer"] and "where I paid" in again.result.data["answer"]
+
+
 def test_the_correct_conversation_solves_a_level_4_ticket(env):
     task = level_4_ticket(env, lambda task: task.profile["keeps"])
     observation = run(env, correct_calls(task))

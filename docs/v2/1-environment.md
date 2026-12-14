@@ -137,12 +137,18 @@ The new rules are about the order of the actions.
 | Identity | Ask for the email and the postcode, then call `verify_customer` | Try to use the records first |
 | Missing items | If the ticket does not name the items, ask the customer | Guess the items |
 | Two orders | If the items are in two orders, ask which order | Use the first order |
-| Refund method | Ask where the money must go, before the refunds | Use only the ticket message |
-| Confirmation | Get a yes before the first refund. Ask again after a change | Refund without a yes |
+| Refund method | Ask where the money must go, before the refunds. If rule 11 does not permit the answer, tell the customer and ask again | Use only the ticket message |
+| Confirmation | Ask a yes-or-no question before the first refund. Ask again after a change | Refund without a yes |
+| Change of request | After a change, the resolution is about the lines that the customer still returns | Count the kept line in the resolution |
 
 The customer is a script, not a language model. The answers come from a
 profile in the task (`Task.profile`). Thus each seed gives the same
 conversation, and the exam stays repeatable.
+
+The script does not read the question of the agent. It answers only the
+topic. Thus a question with options gets the same answer as a yes-or-no
+question. A customer who asks for a payment method that rule 11 does not
+permit accepts the original method when the agent asks again.
 
 ```mermaid
 sequenceDiagram

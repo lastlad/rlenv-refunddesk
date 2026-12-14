@@ -15,7 +15,7 @@ LEVEL_3_SEEDS = range(SEED_START + 2 * TICKETS_PER_LEVEL, SEED_START + 3 * TICKE
 LEVEL_4_SEEDS = range(SEED_START + 3 * TICKETS_PER_LEVEL, SEED_START + 4 * TICKETS_PER_LEVEL)
 # A change to these values changes the exam tickets of a level. Change them
 # only on purpose, and never after the v2 exam is frozen.
-FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0", 4: "347e672cd58e1f0a"}
+FINGERPRINTS = {1: "b713f2d734ca10cc", 3: "dd1d0657513590b0", 4: "f32ab9b062fb4053"}
 LEVEL_1_TRAPS = {"coupon", "half", "final_sale", "outside_window", "partial_bundle", "whole_bundle",
                  "shipping", "flagged", "over_limit"}
 LEVEL_3_TRAPS = {"currency", "jpy", "rate_date", "no_conversion", "damaged", "duties", "split_tender",

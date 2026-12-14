@@ -260,9 +260,13 @@ LEVEL_4_RULES = """Rules for talking with the customer. They add to the rules ab
     (topic items). If the items are in more than one order, ask which order
     (topic order). Never guess.
 14. Refund method: before you refund, ask the customer where they want the
-    money (topic refund_method). Rule 11 uses the answer.
+    money (topic refund_method). Rule 11 uses the answer. If rule 11 does not
+    permit what the customer asks for, tell them why and ask again.
 15. Confirmation: before the first refund call, tell the customer each amount
-    and where it goes, and ask for a yes (topic confirm). If the customer
-    changes the request, apply the rules again to the new request and ask
-    again. A refund without a yes to the latest request breaks the policy,
-    also if the amount is right. Escalation and denial need no confirmation."""
+    and where it goes, and ask a yes-or-no question (topic confirm). If the
+    customer changes the request, apply the rules again to the new request
+    and ask again. A refund without a yes to the latest request breaks the
+    policy, also if the amount is right. Escalation and denial need no
+    confirmation.
+16. After a change, the request is only the lines that the customer still
+    returns. The resolution of the reply is about these lines only."""

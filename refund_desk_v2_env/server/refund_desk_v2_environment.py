@@ -76,7 +76,8 @@ class RefundDeskV2Environment(MCPEnvironment):
             Args:
                 topic: What the question is about: identity (email and postcode),
                     items (which items to return), order (which order), refund_method
-                    (where the money goes) or confirm (ask for a yes to what you will do).
+                    (where the money goes) or confirm (a yes-or-no question about what
+                    you will do; the customer answers yes, or changes the request).
                 question: The question, as you would say it to the customer.
             """
             if env.task.profile is None:
@@ -297,6 +298,7 @@ class RefundDeskV2Environment(MCPEnvironment):
         self.verified = not level_4   # below level 4 the ticket names the customer
         self.confirmed = False        # level 4: the customer said yes to the latest request
         self.changed = False          # level 4: the customer already changed the request
+        self.asked_method = False     # level 4: the customer already said where the money goes
         self.violations = []          # level 4: rules about the order of actions that were broken
         self.truncated = False
         self.done = False
@@ -378,6 +380,10 @@ class RefundDeskV2Environment(MCPEnvironment):
             return f"My email is {profile['email']} and my postcode is {profile['postcode']}."
         if topic == "order":
             return f"It is order {profile['order_id']}."
+        if topic == "refund_method":
+            answer = profile["refund_method_again" if self.asked_method else "refund_method"]
+            self.asked_method = True
+            return answer
         if topic == "confirm":
             if profile["keeps"] and not self.changed:
                 self.changed, self.confirmed = True, False
