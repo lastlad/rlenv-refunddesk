@@ -18,6 +18,7 @@ import os
 from typing import Optional
 
 from ..agent import ToolCall, ToolResult
+from .text_tool_calls import first_message
 
 MODEL = "thinkingmachines/Inkling-2-Mini"
 
@@ -64,8 +65,7 @@ class TinkerAgent:
         specs = [{"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}
                  for t in tools]
         self.messages = self.renderer.create_conversation_prefix_with_tools(specs, rulebook)
-        self.messages.append({"role": "user",
-                              "content": f"Ticket from customer {ticket['customer']}: {ticket['message']}"})
+        self.messages.append({"role": "user", "content": first_message(ticket)})
         self.pending = []      # more tool calls from one answer, sent one per step
         self.call_id = None
 
